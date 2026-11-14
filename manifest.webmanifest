@@ -1,0 +1,32 @@
+{
+  "id": ".",
+  "name": "Marko's Comic Book & Manga Reader",
+  "short_name": "Comic Reader",
+  "description": "Read comic book archives and manga files in the browser. CBZ, CBR, CB7, CBT, ZIP, RAR, TAR and PDF. Works offline.",
+  "lang": "en",
+  "categories": ["books", "utilities"],
+  "start_url": ".",
+  "display": "standalone",
+  "background_color": "#000000",
+  "theme_color": "#000000",
+  "icons": [
+    { "src": "icon-192.png", "sizes": "192x192", "type": "image/png" },
+    { "src": "icon-512.png", "sizes": "512x512", "type": "image/png" },
+    { "src": "icon-512.png", "sizes": "512x512", "type": "image/png", "purpose": "maskable" }
+  ],
+  "file_handlers": [
+    {
+      "action": ".",
+      "accept": {
+        "application/vnd.comicbook+zip": [".cbz"],
+        "application/vnd.comicbook-rar": [".cbr"],
+        "application/pdf": [".pdf"],
+        "application/zip": [".zip"],
+        "application/x-rar-compressed": [".rar"],
+        "application/x-7z-compressed": [".cb7", ".7z"],
+        "application/x-tar": [".cbt", ".tar"],
+        "application/octet-stream": [".cbz", ".cbr", ".cb7", ".cbt", ".zip", ".rar"]
+      }
+    }
+  ]
+}
