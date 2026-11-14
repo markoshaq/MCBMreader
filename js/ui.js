@@ -34,7 +34,8 @@ export function syncPanel() {
   document.querySelectorAll('.seg').forEach(seg => {
     const k = seg.dataset.set;
     seg.querySelectorAll('button').forEach(b => {
-      const on = b.dataset.v === String(S[k]);
+      const cur = k === 'theme' ? document.documentElement.dataset.theme : S[k];
+      const on = b.dataset.v === String(cur);
       b.classList.toggle('on', on);
       b.setAttribute('aria-pressed', String(on));
     });
@@ -68,6 +69,38 @@ if (!('showDirectoryPicker' in window)) {
   $('btnFolder').style.display = 'none';
   $('btnWelcomeFolder').style.display = 'none';
 }
+const themeBtn = $('btnTheme');
+const syncThemeBtn = () => themeBtn.setAttribute('aria-pressed', document.documentElement.dataset.theme === 'light' ? 'true' : 'false');
+syncThemeBtn();
+// chrome theme is app-level, not part of S, so presets do not snapshot it
+function setTheme(t) {
+  document.documentElement.dataset.theme = t;
+  ls.set('mreader.theme', t);
+  syncThemeBtn();
+  syncPanel();   // the welcome button can flip theme while the panel is open
+}
+themeBtn.onclick = () =>
+  setTheme(document.documentElement.dataset.theme === 'light' ? 'dark' : 'light');
+// beforeinstallprompt only fires in Chromium; the button stays hidden
+// elsewhere and whenever the app is already installed
+const btnInstall = $('btnInstall');
+let installEvt = null;
+window.addEventListener('beforeinstallprompt', e => {
+  e.preventDefault();
+  installEvt = e;
+  btnInstall.style.display = '';
+});
+window.addEventListener('appinstalled', () => {
+  installEvt = null;
+  btnInstall.style.display = 'none';
+});
+btnInstall.onclick = async () => {
+  if (!installEvt) return;
+  installEvt.prompt();
+  try { await installEvt.userChoice; } catch { }
+  installEvt = null;
+  btnInstall.style.display = 'none';
+};
 $('btnClearRecents').onclick = async () => {
   try { await idb.clear(); } catch { }
   renderRecents();
@@ -208,6 +241,7 @@ document.querySelectorAll('.seg').forEach(seg => {
     if (k === 'layout') return setLayout(v);
     if (k === 'dir') return setDir(v);
     if (k === 'bg') { S.bg = v; applyBg(); }
+    else if (k === 'theme') setTheme(v);
     else if (k === 'flowgap') {
       S.flowgap = v; applyFlowCol();
       if (S.layout === 'flow') rebuildFlow();
@@ -310,7 +344,11 @@ window.addEventListener('pointermove', e => {
   barsEval();
 }, { passive: true });
 window.addEventListener('pointerdown', unidle, { passive: true });
-window.addEventListener('wheel', unidle, { passive: true });
+// scrolling extends a visible cursor's timer but never resurrects a hidden one,
+// so trackpad/momentum scroll doesn't keep flashing the cursor back in
+window.addEventListener('wheel', () => {
+  if (!document.body.classList.contains('idle')) unidle();
+}, { passive: true });
 window.addEventListener('pointerleave', () => { lastY = -1; barsEval(); });
 const NAV_KEYS = new Set(['ArrowLeft', 'ArrowRight', 'ArrowUp', 'ArrowDown',
   'PageUp', 'PageDown', ' ', 'Home', 'End']);

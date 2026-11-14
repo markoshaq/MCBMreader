@@ -10,6 +10,7 @@
   --danger: #e5534b;
   --ondanger: #fff;
   --scrim: rgba(0,0,0,.72);
+  --welbg: #000;
 }
 * { box-sizing: border-box; margin: 0; padding: 0 }
 html, body { height: 100% }
@@ -22,9 +23,12 @@ body {
 * { -webkit-user-select: none; user-select: none }
 :focus:not(:focus-visible) { outline: none }
 :focus-visible { outline: 2px solid var(--acc); outline-offset: 1px }
-body.bg-white { --panel: rgba(245,245,245,.85); --fg:#222; --dim:#666; --line:#888;
-  --acc:#1870cc; --onacc:#fff; --cardbg:#f5f5f5; --danger:#c92a2a;
-  --scrim: rgba(255,255,255,.6) }
+html[data-theme=light] {
+  --fg:#222; --dim:#666; --panel:rgba(245,245,245,.85); --acc:#1870cc; --onacc:#fff;
+  --line:#888; --cardbg:#f5f5f5; --danger:#c92a2a; --ondanger:#fff;
+  --scrim: rgba(255,255,255,.6);
+  --welbg: #ececec;
+}
 body.idle { cursor: none }
 body.nofile .hud { display: none }
 
@@ -250,16 +254,24 @@ body.idle #panel.on { visibility: hidden }
 
 #welcome {
   position: fixed; inset: 0; z-index: 15;
-  display: flex; align-items: center; justify-content: center;
+  display: flex; flex-direction: column;
   overflow-y: auto;
+  background: var(--welbg);
   padding: env(safe-area-inset-top) env(safe-area-inset-right)
     env(safe-area-inset-bottom) env(safe-area-inset-left);
 }
 body.hasfile #welcome { display: none }
 .wel {
   width: min(560px, 92vw); text-align: center; padding: 32px 0;
+  margin: auto;
   animation: welfade .3s ease-out;
 }
+#welfoot {
+  flex: 0 0 auto; width: min(560px, 92vw);
+  margin: 0 auto; padding: 24px 0 10px; text-align: center;
+}
+#welfoot .upsell { margin: 0 auto }
+#welfoot .wel-foot { margin-top: 12px }
 @keyframes welfade { from { opacity: 0; transform: translateY(6px) } }
 @media (prefers-reduced-motion: reduce) {
   .wel { animation: none }
@@ -275,9 +287,34 @@ body.hasfile #welcome { display: none }
   font-size: 14px; padding: 9px 22px;
 }
 .wel-actions .big:hover { filter: brightness(1.15) }
-.wel .drophint { color: var(--dim); font-size: 12px; margin: 14px 0 0 }
-#recents { margin-top: 34px; display: none; text-align: left }
+.wel .drophint {
+  color: var(--dim); font-size: 12px; margin: 18px auto 0; max-width: 300px;
+  padding: 8px 14px; border: 1px dashed var(--line); border-radius: 8px;
+}
+#recents { margin-top: 32px; display: none; text-align: left }
 #recents.on { display: block }
+
+.themebtn {
+  position: absolute; z-index: 1;
+  top: calc(16px + env(safe-area-inset-top));
+  right: calc(16px + env(safe-area-inset-right));
+  background: var(--panel);
+}
+.themebtn .ic-sun, .themebtn .ic-moon { display: none }
+html[data-theme=dark] .themebtn .ic-moon,
+html[data-theme=light] .themebtn .ic-sun { display: block }
+
+.upsell {
+  margin: 26px auto 0; max-width: 440px; text-align: left;
+  border: 1px solid var(--line); border-radius: 8px;
+  padding: 10px 14px; font-size: 12.5px; color: var(--dim); line-height: 1.55;
+}
+.upsell a { color: var(--acc) }
+.upsell a:hover { text-decoration: underline }
+a { color: var(--acc) }
+.wel-foot { margin-top: 26px; font-size: 12px }
+.wel-foot a { color: var(--dim) }
+.wel-foot a:hover { color: var(--acc) }
 
 #toast {
   position: fixed; left: 50%; bottom: calc(64px + env(safe-area-inset-bottom)); transform: translateX(-50%);
@@ -337,7 +374,7 @@ body.nofile #prog { display: none }
   overflow: hidden; text-overflow: ellipsis; white-space: nowrap }
 .lrow .bmx { flex: 0 0 auto }
 
-#recents .lib { display: grid; grid-template-columns: repeat(auto-fill, minmax(100px, 1fr)); gap: 14px 12px }
+#recents .lib { display: grid; grid-template-columns: repeat(auto-fill, minmax(118px, 1fr)); gap: 16px 14px }
 .libcard { display: flex; flex-direction: column; gap: 5px; padding: 0; border: 0;
   background: none; text-align: left }
 .libcard img { width: 100%; aspect-ratio: 3/4; object-fit: cover;
