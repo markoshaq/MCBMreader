@@ -4,12 +4,15 @@
 
 import { $, ls } from './util.js';
 
+// a truncated or hand-edited cfg must not keep the app from booting
+let savedCfg = {};
+try { savedCfg = JSON.parse(ls.get('mreader.cfg', '{}')) || {}; } catch { }
 export const S = Object.assign({
   fit: 'contain', layout: 'single', dir: 'rtl', wheel: 'zoom',
   bg: 'black', cover: 'yes', anim: 'on', animspeed: 'normal', keepzoom: 'reset',
   dim: 100, contrast: 100, floww: 96, flowgap: 'gap', slideshow: '0', preset: '',
   prog: 'on',
-}, JSON.parse(ls.get('mreader.cfg', '{}')));
+}, savedCfg);
 normalizeSettings();
 
 // localStorage can be hand-edited or come from an older build; anything

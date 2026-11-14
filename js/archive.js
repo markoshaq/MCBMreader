@@ -265,7 +265,12 @@ export async function openArchive(file) {
   // rar, 7z, tar and friends: libarchive sniffs the real format itself
   let r;
   try { r = await openRar(file); }
-  catch { throw new Error('Not a zip, rar, or pdf archive'); }
+  catch (e) {
+    // password failures are user-facing; anything else means the file
+    // was never a rar/7z/tar to begin with
+    throw /password|unlock/i.test(e.message)
+      ? e : new Error('Not a zip, rar, or pdf archive');
+  }
   if (!r.names.length) { r.close(); throw new Error('No images found in archive'); }
   const facade = makeFacade(r.names, i => r.blob(i), () => r.close());
   if (r.info) facade.comicTitle = await r.info.extract().then(readComicInfo).catch(() => null);
