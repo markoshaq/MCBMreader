@@ -8,11 +8,11 @@ register as a comic file opener.
 
 ## Use it
 
-Serve the folder statically or open `index.html` locally:
+Serve the folder over http; ES modules do not run from `file://`:
 
 ```
 python3 -m http.server
-# then visit http://localhost:8000/index.html
+# then visit http://localhost:8000/
 ```
 
 For GitHub Pages: put the folder contents at your repo root (or a `docs/`
@@ -48,6 +48,8 @@ need to ship together.
 - Optional slideshow turns pages on a timer and rolls into the next file
   in the folder.
 - Settings persist per browser, reading position and bookmarks per file.
+- Dark and light interface themes, separate from the reading background.
+  Toggle on the welcome screen or in settings.
 - Full keyboard map, press `?` in the reader to see it.
 
 ## How it works
@@ -61,3 +63,7 @@ need to ship together.
   when you zoom deep, so memory stays bounded even with huge pages.
 
 Needs Chrome 80+, Firefox 113+, or Safari 16.4+ (`DecompressionStream`).
+
+For sharper pages, run archives through
+[mangaupscale](https://github.com/markoshaq/mangaupscale) first: it
+upscales cbz/cbr pages 4x.
