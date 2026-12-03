@@ -1,60 +1,86 @@
-// idb.js - indexeddb handle store
+// idb.js - indexeddb handle + thumbnail stores
 
 export const idb = {
   db: null,
   open() {
     if (this.db) return Promise.resolve(this.db);
     return new Promise((res, rej) => {
-      const r = indexedDB.open('mreader', 1);
-      r.onupgradeneeded = () => r.result.createObjectStore('handles');
-      r.onsuccess = () => { this.db = r.result; res(this.db); };
+      const r = indexedDB.open('mreader', 2);
+      r.onupgradeneeded = e => {
+        const db = r.result;
+        if (!db.objectStoreNames.contains('handles'))
+          db.createObjectStore('handles');
+        if (!db.objectStoreNames.contains('thumbs'))
+          db.createObjectStore('thumbs');
+        // v1 kept page thumbs as t: blobs inside handles; the versionchange
+        // transaction covers every store, so sweep them out once here
+        const tx = e.target.transaction;
+        if (tx && db.objectStoreNames.contains('handles')) {
+          const os = tx.objectStore('handles');
+          const req = os.getAllKeys();
+          req.onsuccess = () => {
+            for (const k of req.result || [])
+              if (typeof k === 'string' && k.startsWith('t:')) os.delete(k);
+          };
+        }
+      };
+      r.onsuccess = () => {
+        const db = r.result;
+        // if another tab upgrades first we must not block it in turn
+        db.onversionchange = () => { db.close(); if (this.db === db) this.db = null; };
+        this.db = db;
+        res(db);
+      };
       r.onerror = () => rej(r.error);
+      // a tab holding an old version blocks the upgrade indefinitely; fail
+      // the open so callers degrade instead of hanging every idb consumer
+      r.onblocked = () => setTimeout(() => rej(new Error('idb open blocked')), 4000);
     });
   },
-  async put(k, v) {
+  async put(k, v, store = 'handles') {
     const db = await this.open();
     return new Promise((res, rej) => {
-      const t = db.transaction('handles', 'readwrite');
-      t.objectStore('handles').put(v, k);
+      const t = db.transaction(store, 'readwrite');
+      t.objectStore(store).put(v, k);
       t.oncomplete = res; t.onerror = () => rej(t.error);
     });
   },
-  async get(k) {
+  async get(k, store = 'handles') {
     const db = await this.open();
     return new Promise((res, rej) => {
-      const req = db.transaction('handles', 'readonly').objectStore('handles').get(k);
+      const req = db.transaction(store, 'readonly').objectStore(store).get(k);
       req.onsuccess = () => res(req.result);
       req.onerror = () => rej(req.error);
     });
   },
-  async clear() {
+  async clear(store = 'handles') {
     const db = await this.open();
     return new Promise((res, rej) => {
-      const t = db.transaction('handles', 'readwrite');
-      t.objectStore('handles').clear();
+      const t = db.transaction(store, 'readwrite');
+      t.objectStore(store).clear();
       t.oncomplete = res; t.onerror = () => rej(t.error);
     });
   },
-  async del(k) {
+  async del(k, store = 'handles') {
     const db = await this.open();
     return new Promise((res, rej) => {
-      const t = db.transaction('handles', 'readwrite');
-      t.objectStore('handles').delete(k);
+      const t = db.transaction(store, 'readwrite');
+      t.objectStore(store).delete(k);
       t.oncomplete = res; t.onerror = () => rej(t.error);
     });
   },
-  async keys() {
+  async keys(store = 'handles') {
     const db = await this.open();
     return new Promise((res, rej) => {
-      const req = db.transaction('handles', 'readonly').objectStore('handles').getAllKeys();
+      const req = db.transaction(store, 'readonly').objectStore(store).getAllKeys();
       req.onsuccess = () => res(req.result || []);
       req.onerror = () => rej(req.error);
     });
   },
-  async all() {
+  async all(store = 'handles') {
     const db = await this.open();
     return new Promise((res, rej) => {
-      const req = db.transaction('handles', 'readonly').objectStore('handles').getAll();
+      const req = db.transaction(store, 'readonly').objectStore(store).getAll();
       req.onsuccess = () => res(req.result || []);
       req.onerror = () => rej(req.error);
     });

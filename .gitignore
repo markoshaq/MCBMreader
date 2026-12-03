@@ -1,1 +1,13 @@
 .DS_Store
+.shots/
+test-fixtures/
+__pycache__/
+*.cbz
+*.cbr
+*.cb7
+*.cbt
+*.zip
+*.rar
+*.7z
+*.tar
+*.pdf

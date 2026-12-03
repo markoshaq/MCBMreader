@@ -11,7 +11,7 @@ import { bookCW, bookDims, bookH, isWide, neededDecodeW, pairOf, pairSide, scale
 import { progTo } from './hud.js';
 import { S, animDur } from './settings.js';
 import { V, showGen } from './state.js';
-import { stage, viewport } from './util.js';
+import { stage } from './util.js';
 
 const clipPoly = (pts, ax, ay, nx, ny) => {
   const out = [];
@@ -31,7 +31,9 @@ const toCss = (pts, ox, oy, hide) => pts.length > 2
   ? `polygon(${pts.map(([x, y]) => `${(x - ox).toFixed(1)}px ${(y - oy).toFixed(1)}px`).join(',')})`
   : hide;
 
-export async function bookFlip(oldIdxs, newIdxs, dir, gen) {
+// from is the stage transform the old spread rested at; the turn eases from
+// there to the new spread's resting transform, so zoom never jumps
+export async function bookFlip(oldIdxs, newIdxs, dir, gen, from) {
   const rtl = S.dir === 'rtl';
   const sideOf = idxs => idxs.length === 1 && !isWide(idxs[0])
     ? pairSide[pairOf[idxs[0]]] : 'both';
@@ -125,7 +127,12 @@ export async function bookFlip(oldIdxs, newIdxs, dir, gen) {
     }
     return h;
   };
-  wrap.append(mkHalf(leftParts, lW, true), mkHalf(rightParts, rW, false));
+  // the resting spread casts one shadow under both pages; the static halves
+  // share a single layer so it stays up for the whole turn
+  const bpages = document.createElement('div');
+  bpages.className = 'bpages';
+  bpages.append(mkHalf(leftParts, lW, true), mkHalf(rightParts, rW, false));
+  wrap.appendChild(bpages);
 
   // pulled corner: bottom edge of the turning sheet, travels to the opposite
   // side's bottom edge (plus overshoot) with a slight lift for a peel look
@@ -136,7 +143,7 @@ export async function bookFlip(oldIdxs, newIdxs, dir, gen) {
   const C = peelRight ? [px + sheetW, py + sheetH] : [px, py + sheetH];
   // landing point mirrors the corner across the spine: at completion the fold
   // line IS the spine, the flat remainder reaches zero, and the flap covers
-  // the other side exactly, so the cut to the real spread is seamless
+  // the other side exactly, so the cut to the real spread is invisible
   const E = [2 * lW - C[0], py + sheetH];
   const L = Math.hypot(W, H) * 1.3;
   const HIDE = 'polygon(0px 0px,0px 0px,0px 0px)';
@@ -148,13 +155,13 @@ export async function bookFlip(oldIdxs, newIdxs, dir, gen) {
     const el = document.createElement('div');
     el.className = 'bturn';
     el.style.cssText = `left:${px}px;top:${py}px;width:${sheetW}px;height:${sheetH}px`;
-    // each face draws at its own book size, centered in the sheet, so the
-    // face that defines the sheet fills it edge to edge
+    // faces hug the spine edge of the sheet exactly like resting pages hug
+    // the spine, so the first and last frames match the spreads at rest.
+    // The verso's mirror image across the spine lands on its own cell
     cv.className = 'page';
     cv.style.width = d.w + 'px'; cv.style.height = d.h + 'px';
     const sl = half ? d.w / 2 : d.w;
-    cv.style.marginLeft = (half === 'r' ? (sheetW - sl) / 2 - sl
-      : (sheetW - sl) / 2) + 'px';
+    cv.style.marginLeft = ((peelRight ? 0 : sheetW - sl) - (half === 'r' ? sl : 0)) + 'px';
     cv.style.marginTop = (sheetH - d.h) / 2 + 'px';
     el.appendChild(cv);
     return el;
@@ -180,7 +187,9 @@ export async function bookFlip(oldIdxs, newIdxs, dir, gen) {
       (peelRight ? 'rgba(0,0,0,.35),transparent' : 'transparent,rgba(0,0,0,.35)') + ')';
     return eg;
   };
-  if (spFrom && !spTo) fwF.appendChild(mkEdge());
+  // both faces carry the sheet-side half of the gutter, or it vanishes the
+  // moment the sheet covers the wrap's own gutter strip
+  if (spFrom) fwF.appendChild(mkEdge());
   if (spTo) fwB.appendChild(mkEdge());
   const mkStrip = (w, a) => {
     const s = document.createElement('div');
@@ -212,45 +221,12 @@ export async function bookFlip(oldIdxs, newIdxs, dir, gen) {
   wrap.append(cast, fwF, fwB);
   stage.replaceChildren(wrap);
 
-  // frame 0 maps the turning sheet's wrap rect onto the old spread's landed
-  // rect, the last frame maps the flap's covered rect onto the incoming
-  // spread's real landing rect (show() already set V.tx/ty for it). Solos
-  // rest on their cell inside a book-wide frame, so the wrap's halves line
-  // up with the resting halves and the sheet never jumps sides
-  const vw = viewport.clientWidth, vh = viewport.clientHeight;
-  const fitW = (w, h) => (S.fit === 'orig' ? 1 : S.fit === 'width' ? vw / w
-    : S.fit === 'height' ? vh / h : Math.min(vw / w, vh / h)) * V.zoom;
-  // every spread rests in the same book frame, so the frame math just
-  // places each piece inside its cell: left cell hugs the spine, right
-  // cell starts at it, solos leave the other cell empty
-  const pieceMap = idxs => {
-    const m = new Map();
-    const vis = rtl ? [...idxs].reverse() : idxs;
-    for (const i of vis) {
-      const d = bookDims(i);
-      m.set(i, { w: d.w, h: d.h });
-    }
-    if (vis.length === 1) {
-      const p = m.get(vis[0]);
-      p.x = isWide(vis[0]) ? bookCW - p.w / 2
-        : sideOf(idxs) === 'r' ? bookCW : bookCW - p.w;
-    } else {
-      m.get(vis[0]).x = bookCW - m.get(vis[0]).w;
-      m.get(vis[1]).x = bookCW;
-    }
-    return { m, w: 2 * bookCW, h: bookH };
-  };
-  const r0 = pieceMap(oldIdxs), r1 = pieceMap(newIdxs);
-  const f0 = fitW(r0.w, r0.h), sc = scale();
-  const p0 = r0.m.get(frontI), p1 = r1.m.get(backI);
-  const p0x = p0.x + (fHalf === 'r' ? p0.w / 2 : 0);
-  const p1x = p1.x + (bHalf === 'r' ? p1.w / 2 : 0), p1w = bHalf ? p1.w / 2 : p1.w;
-  const frX = peelRight ? lW - sheetW : lW;
-  const s0 = f0, s1 = p1w * sc / sheetW;
-  const tx0 = (vw - r0.w * f0) / 2 + p0x * f0 - px * s0;
-  const ty0 = (vh - r0.h * f0) / 2 + (r0.h - p0.h) / 2 * f0 - py * s0;
-  const tx1 = V.tx + p1x * sc - frX * s1;
-  const ty1 = V.ty + (r1.h - p1.h) / 2 * sc - py * s1;
+  // the wrap is the book frame itself, so the stage just eases from the old
+  // resting transform to the new one (show() already set V for it)
+  const sc = scale();
+  const s0 = from ? from.s : sc, s1 = sc;
+  const tx0 = from ? from.tx : V.tx, ty0 = from ? from.ty : V.ty;
+  const tx1 = V.tx, ty1 = V.ty;
   stage.style.transform = `translate3d(${tx0}px,${ty0}px,0) scale(${s0})`;
 
   const t0 = performance.now();

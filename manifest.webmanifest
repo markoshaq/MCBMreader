@@ -12,8 +12,24 @@
   "icons": [
     { "src": "icon-192.png", "sizes": "192x192", "type": "image/png" },
     { "src": "icon-512.png", "sizes": "512x512", "type": "image/png" },
-    { "src": "icon-512.png", "sizes": "512x512", "type": "image/png", "purpose": "maskable" }
+    { "src": "icon-maskable.png", "sizes": "512x512", "type": "image/png", "purpose": "maskable" }
   ],
+  "share_target": {
+    "action": "share",
+    "method": "POST",
+    "enctype": "multipart/form-data",
+    "params": {
+      "files": [
+        {
+          "name": "file",
+          "accept": [".cbz", ".cbr", ".cb7", ".cbt", ".zip", ".rar", ".7z", ".tar", ".pdf",
+            "application/vnd.comicbook+zip", "application/vnd.comicbook-rar", "application/pdf",
+            "application/zip", "application/x-rar-compressed", "application/x-7z-compressed",
+            "application/x-tar", "application/octet-stream"]
+        }
+      ]
+    }
+  },
   "file_handlers": [
     {
       "action": ".",

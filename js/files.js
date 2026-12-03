@@ -1,29 +1,33 @@
 // files.js - book open/close lifecycle, folder queues, cover thumbs
 import { actions } from './actions.js';
-import { ARCHIVE_EXT, openArchive } from './archive.js';
-import { archive, clearBook, clearRecentHandle, comicTitle, fileKey, pages, recentHandle, setBook, setDirQueue, setLastThumb, setRecent, writeRecent } from './book.js';
-import { decodeAt, drawRotated, ensureDims, resetDecode } from './decode.js';
+import { openArchive } from './archive.js';
+import { archive, clearBook, clearRecentHandle, comicTitle, fileKey, pages, setBook, setDirPos, setDirQueue, setLastThumb, setRecent, writeRecent } from './book.js';
+import { decodeAt, drawRotated, resetDecode } from './decode.js';
 import { enterFlow, exitFlow, resetFlow } from './flow.js';
 import { resetPairs } from './layout.js';
+import { collectArchives, loadCovers, shelveEntries } from './library.js';
 import { rememberRecent, renderRecents } from './recents.js';
 import { S } from './settings.js';
 import { V, bumpShowGen, setBmarks } from './state.js';
 import { closeGrid, drawTicks, hideThumb, prefetchThumbs, resetThumbs } from './thumbs.js';
 import { syncPanel, wake } from './ui.js';
-import { $, ls, natcmp, pglabel, slider, stage, titleEl, toast } from './util.js';
+import { $, ls, natcmp, niceTitle, pglabel, slider, stage, titleEl, toast } from './util.js';
 import { applySlideshow, renderBookmarks, resetFlip, show } from './view.js';
 import { syncBmk } from './hud.js';
 import { idb } from './idb.js';
+import { loupeOff } from './zoom.js';
 
-actions.openFile = openFile; actions.openHandle = openHandle;
+actions.openFile = openFile; actions.openHandle = openHandle; actions.openDir = openDir;
+actions.openQueue = openQueue;
 actions.closeFile = closeFile; actions.pickFile = pickFile; actions.pickFolder = pickFolder;
+actions.repickRecent = repickRecent;
 
-let jumpToEnd = false;
+let openSeq = 0;
+const LAYOUTS = ['single', 'double', 'flow'], FITS = ['contain', 'width', 'height', 'orig'];
 
 async function makeCoverThumb(fk) {
   try {
-    await ensureDims(0);   // decodeAt assumes square dims when they are missing
-    const bmp = await decodeAt(0, 360);
+    const bmp = await decodeAt(0, 360, false, 0);   // decodeAt ensures dims itself
     const cv = drawRotated(bmp, 0);
     if (bmp.close) bmp.close();
     if (fk !== fileKey) return;
@@ -31,7 +35,7 @@ async function makeCoverThumb(fk) {
     // the toBlob await is a gap: the book can change under us here
     if (fk !== fileKey) return;
     setLastThumb(b);
-    if (recentHandle) writeRecent();
+    writeRecent();
   } catch { }
 }
 // ---------- file opening ----------
@@ -40,22 +44,27 @@ async function makeCoverThumb(fk) {
 // share this so a book switch can never leak state into the next one
 function clearBookState() {
   if (archive && archive.close) archive.close();
-  resetDecode(); resetThumbs(); resetFlow(); resetPairs(); resetFlip();
+  resetDecode(); resetThumbs(); resetFlow(); resetPairs(); resetFlip(); loupeOff();
+  actions.closeInfo();
 }
 
-export async function openFile(file, h = null) {
-  const jte = jumpToEnd;
-  jumpToEnd = false;
+// opts.toEnd lands on the last page, opts.start on a 0-based page,
+// opts.qitem is the folder queue entry being opened
+export async function openFile(file, h = null, opts = {}) {
+  const seq = ++openSeq;   // latest pick wins even if an older parse finishes last
   try {
     // parse first: a failed open leaves the current book untouched
     const arc = await openArchive(file);
+    if (seq !== openSeq) { arc.close(); return; }
     bumpShowGen();
     setRecent(h);
     clearBookState();
-    // size+mtime keeps same-name files and replaced versions from colliding
-    setBook(arc, arc.names, `${file.name}:${file.size}:${file.lastModified}`,
-      arc.comicTitle || null);
-    titleEl.textContent = comicTitle || file.name;
+    // size+mtime keeps same-name files and replaced versions from colliding;
+    // remote and shared opens pass a stable key because File.lastModified is now
+    setBook(arc, arc.names, opts.fk || `${file.name}:${file.size}:${file.lastModified}`,
+      arc.comicTitle || null, arc.comicInfo, file);
+    setDirPos(opts.qitem || h);
+    titleEl.textContent = comicTitle || niceTitle(file.name);
     titleEl.title = file.name;
     // localStorage can be hand-edited or corrupt; a bad value must not kill the open
     try {
@@ -73,14 +82,33 @@ export async function openFile(file, h = null) {
     slider.max = pages.length - 1;
     slider.disabled = false;
     drawTicks();
-    V.idx = Math.max(0, +ls.get('mreader.pos.' + fileKey, 0) || 0);
-    if (jte) V.idx = pages.length - 1;
+    V.idx = Math.min(pages.length - 1, Math.max(0, +ls.get('mreader.pos.' + fileKey, 0) || 0));
+    if (opts.toEnd) V.idx = pages.length - 1;
+    if (Number.isInteger(opts.start)) V.idx = Math.max(0, Math.min(pages.length - 1, opts.start));
     V.rot = ((+ls.get('mreader.rot.' + fileKey, 0) || 0) % 360 + 360) % 360;
     const sd = ls.get('mreader.dir.' + fileKey, '');
     if (sd === 'rtl' || sd === 'ltr') S.dir = sd;
+    // the last book may have been in scroll layout while this one is not
+    const wasFlow = S.layout === 'flow';
+    const sl = ls.get('mreader.layout.' + fileKey, '');
+    if (LAYOUTS.includes(sl)) S.layout = sl;
+    const sf = ls.get('mreader.fit.' + fileKey, '');
+    if (FITS.includes(sf)) S.fit = sf;
+    const so = ls.get('mreader.off.' + fileKey, '');
+    if (so === 'on' || so === 'off') S.pairshift = so;
+    const sc = ls.get('mreader.crop.' + fileKey, '');
+    if (sc === 'on' || sc === 'off') S.crop = sc;
+    const sw = ls.get('mreader.wtn.' + fileKey, '');
+    if (sw === 'on' || sw === 'off') S.webtoon = sw;
+    if (wasFlow && S.layout !== 'flow') exitFlow();
     syncPanel();
-    V.zoom = 1;
-    if (S.layout === 'flow') enterFlow(); else show(V.idx);
+    // stored zoom applies at open even when Zoom Reset is on: resets only
+    // govern turns after that
+    const sz = parseFloat(ls.get('mreader.zoom.' + fileKey, ''));
+    const flo = S.layout === 'flow';
+    V.zoom = Number.isFinite(sz)
+      ? Math.min(flo ? 4 : 64, Math.max(flo ? 0.3 : 0.05, sz)) : 1;
+    if (flo) enterFlow(); else show(V.idx);
     applySlideshow();
     rememberRecent();
     prefetchThumbs();
@@ -91,8 +119,9 @@ export async function openFile(file, h = null) {
 }
 
 export function closeFile() {
+  openSeq++;   // cancel any open still parsing in the background
   if (!pages.length) return;
-  if (recentHandle) writeRecent();
+  writeRecent();
   bumpShowGen();
   clearBookState();
   clearBook(); clearRecentHandle(); setDirQueue([]);
@@ -130,21 +159,49 @@ export async function pickFile() {
 
 // ---------- folder open: queue of sibling archives, auto-advance at ends ----------
 
+// a recent without a stored handle re-picks through a plain file input; a
+// matching fileKey restores all per-file state on the normal open path
+export function repickRecent(it) {
+  const inp = document.createElement('input');
+  inp.type = 'file';
+  inp.accept = $('filepick').accept;
+  inp.onchange = () => {
+    const f = inp.files && inp.files[0];
+    if (!f) return;
+    const fk = `${f.name}:${f.size}:${f.lastModified}`;
+    if (it.fk && fk !== it.fk) toast(`That is not ${it.name}; opening it anyway`);
+    openFile(f);
+  };
+  inp.click();
+}
+
 export async function pickFolder() {
   if (!('showDirectoryPicker' in window))
     return toast('Folder open needs Chrome/Edge, or Brave with the file-system flag');
   try {
-    const dir = await showDirectoryPicker();
-    const list = [];
-    for await (const h of dir.values())
-      if (h.kind === 'file' && ARCHIVE_EXT.test(h.name)) list.push(h);
-    if (!list.length) return toast('No comic archives in that folder');
-    const q = setDirQueue(list.sort((a, b) => natcmp(a.name, b.name)));
-    try { await idb.put('dirqueue', { dir, ts: Date.now() }); } catch { }
-    openHandle(q[0]);
+    await openDir(await showDirectoryPicker());
   } catch (e) {
     if (e.name !== 'AbortError') toast(e.message);
   }
+}
+// a folder handle, from the picker or a drop; persisted so the queue survives restarts
+export async function openDir(dir) {
+  const list = await collectArchives(dir);
+  if (!list.length) return toast('No comic archives in that folder');
+  const q = setDirQueue(list);
+  try { await idb.put('dirqueue', { dir, ts: Date.now() }); } catch { }
+  // everything in the folder goes on the shelf; the open happens first
+  shelveEntries(q).then(loadCovers).catch(() => { });
+  openHandle(q[0]);
+}
+// a batch of dropped files: handles or loose { name, getFile } entries, opened in name order
+export function openQueue(list) {
+  if (!list.length) return toast('Not a comic archive');
+  if (list.length === 1) return openHandle(list[0]);
+  const q = setDirQueue([...list].sort((a, b) => natcmp(a.path || a.name, b.path || b.name)));
+  toast(`${q.length} books queued`, 2000);
+  shelveEntries(q).then(loadCovers).catch(() => { });
+  openHandle(q[0]);
 }
 
 // a picked folder's handle goes in IndexedDB so series navigation survives
@@ -157,17 +214,15 @@ export async function restoreQueue() {
   if (!dir || dir.kind !== 'directory') return;
   try {
     if (await dir.queryPermission({ mode: 'read' }) !== 'granted') return;
-    const list = [];
-    for await (const h of dir.values())
-      if (h.kind === 'file' && ARCHIVE_EXT.test(h.name)) list.push(h);
-    if (list.length) {
-      setDirQueue(list.sort((a, b) => natcmp(a.name, b.name)));
-    }
+    const list = await collectArchives(dir);
+    if (list.length) setDirQueue(list);
   } catch { }
 }
 export async function openHandle(h, toEnd) {
-  jumpToEnd = !!toEnd;
   try {
-    openFile(await h.getFile(), h);
+    const f = await h.getFile();
+    // loose entries are not file handles: they land on the shelf as nohandle
+    // records and come back through the repick flow
+    openFile(f, h.loose ? null : h, { toEnd: !!toEnd, qitem: h });
   } catch (e) { toast(e.message); }
 }

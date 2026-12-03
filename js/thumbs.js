@@ -3,21 +3,23 @@
 // Chromium animates the thumb gliding to a rail click. Handle seeks ourselves
 // so the thumb snaps, and keep press-drag working since native handling is off.
 import { actions } from './actions.js';
-import { archive, fileKey, pages, recentHandle } from './book.js';
-import { cvCache, decodeAt, drawRotated, ensureDims, rotatedDims } from './decode.js';
-import { scrollToPage } from './flow.js';
+import { archive, fileKey, pages } from './book.js';
+import { cropCanvas, cvCache, decodeAt, drawRotated, ensureCrop, ensureDims, rotatedDims } from './decode.js';
 import { idb } from './idb.js';
 import { pairOf, pairs, spreadIdxs, spreadMode } from './layout.js';
 import { S } from './settings.js';
 import { V, bmarks } from './state.js';
-import { $, slider } from './util.js';
+import { $, slider, trapTab } from './util.js';
 
 function sliderSeek(e) {
   const r = slider.getBoundingClientRect();
   let f = (e.clientX - r.left) / r.width;
   if (S.dir === 'rtl') f = 1 - f;
   f = Math.max(0, Math.min(1, f));
-  const i = Math.round(f * (pages.length - 1));
+  let i = Math.round(f * (pages.length - 1));
+  // double layout turns spreads, not pages: snap the seek to a spread's
+  // first page so adjacent stops do not land on the same spread
+  if (spreadMode() && pairs) i = pairs[pairOf[i]][0];
   if (+slider.value !== i) {
     slider.value = i;
     slider.dispatchEvent(new Event('input'));
@@ -28,9 +30,11 @@ slider.addEventListener('pointerdown', e => {
   e.preventDefault();
   try { slider.setPointerCapture(e.pointerId); } catch { }
   slider.focus({ focusVisible: false });
+  const from = V.idx;
   sliderSeek(e);
   const move = ev => sliderSeek(ev);
   const up = () => {
+    actions.pushHist(from, V.idx);
     removeEventListener('pointermove', move);
     removeEventListener('pointerup', up);
     removeEventListener('pointercancel', up);
@@ -101,7 +105,7 @@ function drawThumbGrp(cvs) {
 function blankThumb(grp) {
   const cs = grp.map(p => {
     const hit = thumbCache.get(p) || cvCache.get(p);
-    const cv = hit && (hit.cv || hit);
+    const cv = hit && (hit.cv || (hit.width ? hit : null));
     if (cv && cv.width) return { w: cv.width, h: cv.height };
     const d = rotatedDims(p), s = Math.min(1, 96 / d.w);
     return { w: Math.max(8, Math.round(d.w * s)), h: Math.max(8, Math.round(d.h * s)) };
@@ -145,7 +149,8 @@ export async function prefetchThumbs() {
 }
 export function thumbFor(i) {
   const hit = thumbCache.get(i) || cvCache.get(i);
-  if (hit) return Promise.resolve(hit.cv || hit);
+  const hcv = hit && (hit.cv || (hit.width ? hit : null));
+  if (hcv) return Promise.resolve(hcv);
   if (thumbPending.has(i)) return thumbPending.get(i);
   // bind the job to the book that enqueued it: fileKey decides staleness,
   // not showGen, so page turns under an open grid don't zero out decodes
@@ -158,20 +163,26 @@ export function thumbFor(i) {
           // persisted thumbs make the grid instant on revisits
           let bmp = null, persisted = false;
           try {
-            const b = await idb.get(key);
+            const b = await idb.get(key, 'thumbs');
             if (b) { bmp = await createImageBitmap(b); persisted = true; }
           } catch { }
           if (!bmp) {
             await ensureDims(i);
             // thumbs decode tiny and fast-quality; they only preview, never display full
-            bmp = await decodeAt(i, 96, true);
+            bmp = await decodeAt(i, 96, true, 0);
           }
-          const cv = drawRotated(bmp, 0);
+          let cv = drawRotated(bmp, 0);
           if (bmp.close) bmp.close();
+          // the stored thumb is always the full page; trimming happens per view
           if (!persisted) cv.toBlob(b => {
             // thumbs are only worth persisting for books that can be reopened
-            if (b && fk === fileKey && recentHandle) idb.put(key, b).catch(() => { });
+            if (b && fk === fileKey)
+              idb.put(key, b, 'thumbs').catch(() => { });
           }, 'image/jpeg', .75);
+          if (S.crop === 'on' && fk === fileKey) {
+            const c = await ensureCrop(i);
+            if (c.l || c.t || c.r || c.b) cv = cropCanvas(cv, c);
+          }
           if (fk === fileKey) {
             thumbCache.set(i, cv);
             while (thumbCache.size > 24) {
@@ -240,7 +251,7 @@ slider.addEventListener('pointerleave', () => {
 // all-pages grid: thumb each cell only once it scrolls near the viewport
 export const gridEl = $('grid'), gridWrap = gridEl.querySelector('.gridwrap');
 const gridXBtn = $('btnGridX');
-let gridIO = null, gridBuildGen = 0;
+let gridIO = null, gridBuildGen = 0, gridPrev = null;
 // the close button is fixed to the viewport; push it clear of the grid's
 // scrollbar, which only takes layout space on non-overlay scrollbars
 export function gridXPos() {
@@ -249,9 +260,11 @@ export function gridXPos() {
 }
 export function openGrid() {
   if (!pages.length) return;
+  gridPrev = document.activeElement;
   gridEl.classList.add('on');
   gridXPos();
   gridWrap.replaceChildren();
+  gridEl.scrollTop = 0;
   gridIO && gridIO.disconnect();
   gridIO = new IntersectionObserver(es => {
     for (const en of es) {
@@ -291,19 +304,27 @@ export function openGrid() {
       b.className = 'gcell' + (wide ? ' wide' : '') + (multi ? ' multi' : '') +
         (grp.some(p => cur.includes(p)) ? ' cur' : '');
       b.dataset.i = grp.join(',');
+      b.title = grp.map(p => pages[p]).join(', ');
       const lo = Math.min(...grp) + 1, hi = Math.max(...grp) + 1;
       b.innerHTML = `<span class="gt"></span><span class="gl">${lo === hi ? 'Page ' + lo : `Pages ${lo}-${hi}`}</span>`;
       b.onclick = () => {
         closeGrid();
-        S.layout === 'flow' ? scrollToPage(grp[0], true) : actions.show(grp[0]);
+        actions.jump(grp[0]);
       };
       gridWrap.appendChild(b);
       gridIO.observe(b);
+      if (!focused && b.classList.contains('cur')) {
+        focused = true;
+        b.focus({ preventScroll: true });
+        b.scrollIntoView({ block: 'center' });
+      }
       i += grp.length;
     }
     if (i < pages.length) setTimeout(step, 0);
   };
+  let focused = false;
   step();
+  if (!focused) gridEl.querySelector('.gcell')?.focus({ preventScroll: true });
 }
 export function closeGrid() {
   gridEl.classList.remove('on');
@@ -311,7 +332,10 @@ export function closeGrid() {
   gridIO = null;
   gridBuildGen++;
   gridXBtn.style.right = '';
+  if (gridPrev && gridPrev.isConnected) gridPrev.focus();
+  gridPrev = null;
 }
+trapTab(gridEl);
 $('btnGrid').onclick = openGrid;
 $('btnGridX').onclick = closeGrid;
 

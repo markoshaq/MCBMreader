@@ -11,7 +11,8 @@ export function buildPairs() {
   pairs = [];
   pairOf = new Array(pages.length);
   pairSide = [];
-  const alone = S.cover === 'yes' ? 1 : 0;
+  // the shift adds one more lone page up front, for scans whose spreads are off by one
+  const alone = (S.cover === 'yes' ? 1 : 0) + (S.pairshift === 'on' ? 1 : 0);
   const lead = S.dir === 'ltr' ? 'r' : 'l';   // cell a forward turn peels from
   let sheet = lead;   // cell holding the leaf the next turn flips
   bookCW = 0; bookH = 0;
@@ -24,7 +25,8 @@ export function buildPairs() {
       pairSide[k] = 'both';
       sheet = lead;
     } else {
-      pairSide[k] = k === 0 ? lead : (sheet === 'r' ? 'l' : 'r');
+      // the cover is a recto in both reading directions: always right cell
+      pairSide[k] = k === 0 ? 'r' : (sheet === 'r' ? 'l' : 'r');
       sheet = pairSide[k];
     }
     for (const m of group) {

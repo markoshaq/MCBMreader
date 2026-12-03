@@ -1,0 +1,343 @@
+<!doctype html>
+<html lang="en" data-theme="dark">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+<title>Marko's Comic Book &amp; Manga Reader</title>
+<meta name="description" content="Read comic book archives and manga files in the browser. CBZ, CBR, CB7, CBT, ZIP, RAR, TAR and PDF support. Works offline.">
+<link rel="manifest" href="manifest.webmanifest">
+<link rel="icon" type="image/png" href="icon-192.png">
+<meta name="theme-color" content="#000000">
+<script>try{var t=localStorage.getItem('mreader.theme'),c={};try{c=JSON.parse(localStorage.getItem('mreader.cfg')||'{}')}catch{}if(t!=='light'&&t!=='dark')t=c.bg==='white'?'light':'dark';document.documentElement.dataset.theme=t;var a=null;try{a=JSON.parse(localStorage.getItem('mreader.acc')||'null')}catch{}if(a&&a.a){var r=document.documentElement.style;r.setProperty('--acc',a.a);r.setProperty('--onacc',a.o||'#101014')}}catch{}</script>
+<link rel="stylesheet" href="style.css">
+</head>
+<body class="nofile">
+
+<main id="viewport">
+  <div id="stage"></div>
+  <div id="flow"><div id="flowcol"></div></div>
+</main>
+
+<header id="hudtop" class="hud">
+  <div id="hudleft">
+  <button id="btnHome" title="Close book (Q)" aria-label="Close book"><svg aria-hidden="true" viewBox="0 0 24 24"><path d="m3 9 9-7 9 7v11a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2z"/><path d="M9 22V12h6v10"/></svg></button>
+  <button id="btnFolder" title="Open Folder" aria-label="Open Folder"><svg aria-hidden="true" viewBox="0 0 24 24"><path d="m16 6 4 14"/><path d="M12 6v14"/><path d="M8 8v12"/><path d="M4 4v16"/></svg></button>
+  <button id="btnOpen" title="Open (O)"><span class="lbl">Open</span></button>
+  <span id="title">Marko's Comic Book &amp; Manga Reader</span>
+  </div>
+  <span class="sp"></span>
+  <nav id="pagenav" aria-label="Pages">
+    <button id="btnPrev" class="icon" title="Previous Page" aria-label="Previous Page"><svg aria-hidden="true" viewBox="0 0 24 24"><path d="m15 18-6-6 6-6"/></svg></button>
+    <button id="pglabel" title="Go to page (G)" aria-label="Go to page"></button>
+    <button id="btnNext" class="icon" title="Next Page" aria-label="Next Page"><svg aria-hidden="true" viewBox="0 0 24 24"><path d="m9 18 6-6-6-6"/></svg></button>
+    <button id="btnBack" class="icon" title="Back (Backspace)" aria-label="Back to previous position" hidden><svg aria-hidden="true" viewBox="0 0 24 24"><path d="M9 14 4 9l5-5"/><path d="M4 9h10.5a5.5 5.5 0 0 1 0 11H11"/></svg></button>
+    <button id="btnGrid" class="icon" title="All pages (T)" aria-label="All pages"><svg aria-hidden="true" viewBox="0 0 24 24"><rect x="3" y="3" width="7" height="7"/><rect x="14" y="3" width="7" height="7"/><rect x="14" y="14" width="7" height="7"/><rect x="3" y="14" width="7" height="7"/></svg></button>
+  </nav>
+  <span class="sp"></span>
+  <button id="btnBmk" class="icon" title="Bookmark page (B)" aria-label="Bookmark page" aria-pressed="false"><svg aria-hidden="true" viewBox="0 0 24 24"><path d="m19 21-7-4-7 4V5a2 2 0 0 1 2-2h10a2 2 0 0 1 2 2v16z"/></svg></button>
+  <button id="btnFit" class="icon" title="Fit Mode (V)"><svg aria-hidden="true" viewBox="0 0 24 24"><path d="M15 3h6v6M9 21H3v-6M21 3l-7 7M3 21l7-7"/></svg><span class="lbl">Fit</span></button>
+  <button id="btnRot" class="icon" title="Rotate (R)" aria-label="Rotate"><svg aria-hidden="true" viewBox="0 0 24 24"><path d="M21 12a9 9 0 1 1-9-9c2.52 0 4.93 1 6.74 2.74L21 8"/><path d="M21 3v5h-5"/></svg></button>
+  <button id="btnDir" class="icon" title="Reading Direction (D)"><svg aria-hidden="true" viewBox="0 0 24 24"><path d="m18 8 4 4-4 4"/><path d="m6 8-4 4 4 4"/><path d="M2 12h20"/></svg><span class="lbl">RTL</span></button>
+  <button id="btnSpread" class="icon" title="Page Layout (M)" aria-label="Page Layout"></button>
+  <button id="btnPreset" title="Presets (P)" aria-label="Presets" aria-haspopup="menu" aria-expanded="false"><span class="lbl">Preset</span></button>
+  <button id="btnSet" class="icon" title="Settings (S)" aria-label="Settings"><svg aria-hidden="true" viewBox="0 0 24 24"><line x1="21" x2="14" y1="4" y2="4"/><line x1="10" x2="3" y1="4" y2="4"/><line x1="21" x2="12" y1="12" y2="12"/><line x1="8" x2="3" y1="12" y2="12"/><line x1="21" x2="16" y1="20" y2="20"/><line x1="12" x2="3" y1="20" y2="20"/><line x1="14" x2="14" y1="2" y2="6"/><line x1="8" x2="8" y1="10" y2="14"/><line x1="16" x2="16" y1="18" y2="22"/></svg></button>
+  <button id="btnInfo" class="icon" title="Book info (I)" aria-label="Book info"><svg aria-hidden="true" viewBox="0 0 24 24"><circle cx="12" cy="12" r="10"/><path d="M12 16v-4"/><path d="M12 8h.01"/></svg></button>
+  <button id="btnHelp" class="icon" title="Help (?)" aria-label="Help"><svg aria-hidden="true" viewBox="0 0 24 24"><circle cx="12" cy="12" r="10"/><path d="M9.09 9a3 3 0 0 1 5.83 1c0 2-3 3-3 3"/><path d="M12 17h.01"/></svg></button>
+</header>
+
+<div id="presetmenu" role="menu"></div>
+
+<footer id="hudbot" class="hud">
+  <div id="slidebox">
+    <input id="slider" type="range" min="0" max="0" value="0" step="1" aria-label="Page">
+    <canvas id="ticks"></canvas>
+  </div>
+  <button id="btnFs" class="icon" title="Fullscreen (F)" aria-label="Fullscreen"><svg aria-hidden="true" viewBox="0 0 24 24"><path d="M8 3H5a2 2 0 0 0-2 2v3"/><path d="M21 8V5a2 2 0 0 0-2-2h-3"/><path d="M3 16v3a2 2 0 0 0 2 2h3"/><path d="M16 21h3a2 2 0 0 0 2-2v-3"/></svg></button>
+</footer>
+
+<aside id="panel" aria-label="Settings">
+  <details class="grp" data-grp="reading" open>
+  <summary>Reading</summary>
+  <h2>Fit</h2>
+  <div class="seg" data-set="fit">
+    <button data-v="contain">Screen</button>
+    <button data-v="width">Width</button>
+    <button data-v="height">Height</button>
+    <button data-v="orig">100%</button>
+  </div>
+  <h2>Layout</h2>
+  <div class="seg" data-set="layout">
+    <button data-v="single">Single</button>
+    <button data-v="double">Double</button>
+    <button data-v="flow">Scroll</button>
+  </div>
+  <h2 data-nowtn>Direction</h2>
+  <div class="seg" data-set="dir" data-nowtn>
+    <button data-v="ltr">Left to Right</button>
+    <button data-v="rtl">Right to Left</button>
+  </div>
+  <h2>Rotation</h2>
+  <div class="seg" data-set="rot">
+    <button data-v="0">0°</button>
+    <button data-v="90">90°</button>
+    <button data-v="180">180°</button>
+    <button data-v="270">270°</button>
+  </div>
+  <h2 data-only="flow">Webtoon</h2>
+  <div class="seg" data-set="webtoon" data-only="flow">
+    <button data-v="off">Off</button>
+    <button data-v="on">On</button>
+  </div>
+  <h2 data-only="flow" data-nowtn>Scroll Gap</h2>
+  <div class="seg" data-set="flowgap" data-only="flow" data-nowtn>
+    <button data-v="gap">Gap</button>
+    <button data-v="gapless">Gapless</button>
+  </div>
+  <h2 data-only="flow">Scrollbar</h2>
+  <div class="seg" data-set="flowsb" data-only="flow">
+    <button data-v="on">Show</button>
+    <button data-v="off">Hide</button>
+  </div>
+  <h2 data-only="flow" data-nowtn>Column Width <span class="sval" id="flowwval"></span></h2>
+  <input id="floww" type="range" min="50" max="100" step="2" aria-label="Column width" data-only="flow" data-nowtn>
+  <h2 data-only="double">Double Page</h2>
+  <div class="seg" data-set="cover" data-only="double">
+    <button data-v="yes">Cover Alone</button>
+    <button data-v="no">Cover + Next</button>
+  </div>
+  <h2 data-only="double">Page Pairing</h2>
+  <div class="seg" data-set="pairshift" data-only="double">
+    <button data-v="off">Normal</button>
+    <button data-v="on">Shift by One</button>
+  </div>
+  </details>
+  <details class="grp" data-grp="controls" open>
+  <summary>Controls</summary>
+  <h2>Page Turns</h2>
+  <div class="seg" data-set="anim">
+    <button data-v="on">On</button>
+    <button data-v="off">Off</button>
+  </div>
+  <h2>Animation Speed</h2>
+  <div class="seg" data-set="animspeed">
+    <button data-v="slow">Slow</button>
+    <button data-v="normal">Normal</button>
+    <button data-v="fast">Fast</button>
+  </div>
+  <h2>Zoom</h2>
+  <div class="seg" data-set="keepzoom">
+    <button data-v="reset">Reset on Turn</button>
+    <button data-v="keep">Keep Level</button>
+  </div>
+  <h2>Mouse Wheel</h2>
+  <div class="seg" data-set="wheel">
+    <button data-v="zoom">Zoom</button>
+    <button data-v="page">Turn Pages</button>
+  </div>
+  <h2>Tap Zones</h2>
+  <div class="seg" data-set="tapzone">
+    <button data-v="normal">Normal</button>
+    <button data-v="narrow">Narrow</button>
+    <button data-v="off">Off</button>
+  </div>
+  <h2>Slideshow</h2>
+  <div class="seg" data-set="slideshow">
+    <button data-v="0">Off</button>
+    <button data-v="5">5s</button>
+    <button data-v="10">10s</button>
+    <button data-v="20">20s</button>
+  </div>
+  <h2>Progress Bar</h2>
+  <div class="seg" data-set="prog">
+    <button data-v="on">Show</button>
+    <button data-v="off">Hide</button>
+  </div>
+  </details>
+  <details class="grp" data-grp="display" open>
+  <summary>Display</summary>
+  <h2>Theme</h2>
+  <div class="seg" data-set="theme">
+    <button data-v="dark">Dark</button>
+    <button data-v="light">Light</button>
+  </div>
+  <h2>Background</h2>
+  <div class="seg" data-set="bg">
+    <button data-v="black">Black</button>
+    <button data-v="dark">Dark</button>
+    <button data-v="white">White</button>
+  </div>
+  <h2>Page Edges</h2>
+  <div class="seg" data-set="crop">
+    <button data-v="off">Full Page</button>
+    <button data-v="on">Trim Margins</button>
+  </div>
+  <h2>Page Brightness <span class="sval" id="dimval"></span></h2>
+  <input id="dimslider" type="range" min="40" max="100" step="5" aria-label="Page brightness">
+  <h2>Page Contrast <span class="sval" id="contrastval"></span></h2>
+  <input id="contrastslider" type="range" min="50" max="150" step="5" aria-label="Page contrast">
+  <h2>Page Saturation <span class="sval" id="satval"></span></h2>
+  <input id="satslider" type="range" min="0" max="150" step="5" aria-label="Page saturation">
+  <h2>This Book</h2>
+  <div class="acts">
+    <button id="btnPanelInfo">Book Info</button>
+    <button id="btnSavePage">Save Page as PNG</button>
+    <button id="btnPrevBook" hidden>Previous Book</button>
+    <button id="btnNextBook" hidden>Next Book</button>
+  </div>
+  </details>
+  <details class="grp" data-grp="library">
+  <summary>Library</summary>
+  <div class="acts">
+    <button id="btnLibrary">Back to Library</button>
+    <button id="btnScan">Scan Folder</button>
+  </div>
+  <div class="sech"><h2>Presets</h2><button id="btnPresetSave">Save</button></div>
+  <div id="presetlist"></div>
+  <h2>Bookmarks</h2>
+  <div id="bookmarks"></div>
+  <div class="sech"><h2>Recent Files</h2><button id="btnClearRecents">Clear</button></div>
+  <div id="panelrecents"></div>
+  <h2>Reset</h2>
+  <button id="btnReset">Reset Everything</button>
+  </details>
+</aside>
+
+<div id="help" role="dialog" aria-modal="true" aria-label="Keyboard shortcuts">
+  <div class="card">
+    <h2>Keys</h2>
+    <table>
+      <tr><td>&#8592; &#8594; / space</td><td>Turn page</td></tr>
+      <tr><td>drag / swipe</td><td>Pan or turn</td></tr>
+      <tr><td>wheel / pinch</td><td>Zoom</td></tr>
+      <tr><td>double click / tap</td><td>Zoom in / back to fit</td></tr>
+      <tr><td>+ - 0</td><td>Zoom in / out / reset</td></tr>
+      <tr><td>v</td><td>Cycle fit mode</td></tr>
+      <tr><td>r / R</td><td>Rotate</td></tr>
+      <tr><td>m</td><td>Single / double / scroll</td></tr>
+      <tr><td>webtoon</td><td>Gapless strip; PgUp / PgDn / space still step by page</td></tr>
+      <tr><td>d</td><td>Reading direction</td></tr>
+      <tr><td>f</td><td>Fullscreen</td></tr>
+      <tr><td>s</td><td>Settings</td></tr>
+      <tr><td>home / end</td><td>First / last page</td></tr>
+      <tr><td>g</td><td>Go to page</td></tr>
+      <tr><td>backspace</td><td>Back to previous position</td></tr>
+      <tr><td>t</td><td>All pages grid</td></tr>
+      <tr><td>p</td><td>Presets</td></tr>
+      <tr><td>b</td><td>Bookmark page</td></tr>
+      <tr><td>[ ]</td><td>Previous / next book in folder</td></tr>
+      <tr><td>l / long press</td><td>Magnifier</td></tr>
+      <tr><td>L</td><td>Library</td></tr>
+      <tr><td>i</td><td>Book info</td></tr>
+      <tr><td>e</td><td>Save page as PNG</td></tr>
+      <tr><td>o / O</td><td>Open file / folder</td></tr>
+      <tr><td>q</td><td>Close book</td></tr>
+      <tr><td>h / ?</td><td>Help</td></tr>
+      <tr><td>esc</td><td>Close menus and dialogs</td></tr>
+    </table>
+    <div class="x"><button id="btnHelpX">Close</button></div>
+  </div>
+</div>
+
+<div id="info" role="dialog" aria-modal="true" aria-labelledby="infotitle">
+  <div class="card">
+    <h2 id="infotitle">Book Info</h2>
+    <table id="infotable"></table>
+    <div class="x"><button id="btnInfoX">Close</button></div>
+  </div>
+</div>
+
+<div id="grid" role="dialog" aria-modal="true" aria-label="All pages">
+  <button id="btnGridX" class="icon" aria-label="Close"><svg aria-hidden="true" viewBox="0 0 24 24"><path d="M18 6 6 18M6 6l12 12"/></svg></button>
+  <div class="gridwrap"></div>
+</div>
+
+<div id="ask" role="dialog" aria-modal="true" aria-labelledby="asktitle">
+  <form class="card" id="askform">
+    <h2 id="asktitle"></h2>
+    <label id="askhint" class="hint" for="askinput"></label>
+    <input id="askinput" type="text" autocomplete="off" spellcheck="false">
+    <div class="x">
+      <button type="button" id="askcancel">Cancel</button>
+      <button type="submit" id="askok">OK</button>
+    </div>
+  </form>
+</div>
+
+<div id="welcome">
+  <div class="topright">
+    <button id="btnInstall" style="display:none"><svg aria-hidden="true" viewBox="0 0 24 24"><path d="M21 15v4a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-4"/><polyline points="7 10 12 15 17 10"/><line x1="12" y1="15" x2="12" y2="3"/></svg><span class="lbl">Install App</span></button>
+    <button id="btnCustom" class="icon" title="Customize home" aria-label="Customize home">
+      <svg aria-hidden="true" viewBox="0 0 24 24"><line x1="4" y1="21" x2="4" y2="14"/><line x1="4" y1="10" x2="4" y2="3"/><line x1="12" y1="21" x2="12" y2="12"/><line x1="12" y1="8" x2="12" y2="3"/><line x1="20" y1="21" x2="20" y2="16"/><line x1="20" y1="12" x2="20" y2="3"/><line x1="1" y1="14" x2="7" y2="14"/><line x1="9" y1="8" x2="15" y2="8"/><line x1="17" y1="16" x2="23" y2="16"/></svg>
+    </button>
+    <div class="custom" id="custom" hidden>
+      <div class="clabel">Accent</div>
+      <div class="swatches" id="accswatches"></div>
+      <div class="clabel">Cover size</div>
+      <div class="chips" id="sizeseg">
+        <button data-z="s">S</button><button data-z="m">M</button><button data-z="l">L</button>
+      </div>
+    </div>
+    <button id="btnTheme" class="themebtn icon" title="Toggle dark / light mode" aria-label="Toggle dark / light mode" aria-pressed="false">
+      <svg class="ic-moon" aria-hidden="true" viewBox="0 0 24 24"><path d="M21 12.79A9 9 0 1 1 11.21 3 7 7 0 0 0 21 12.79z"/></svg>
+      <svg class="ic-sun" aria-hidden="true" viewBox="0 0 24 24"><circle cx="12" cy="12" r="5"/><line x1="12" y1="1" x2="12" y2="3"/><line x1="12" y1="21" x2="12" y2="23"/><line x1="4.22" y1="4.22" x2="5.64" y2="5.64"/><line x1="18.36" y1="18.36" x2="19.78" y2="19.78"/><line x1="1" y1="12" x2="3" y2="12"/><line x1="21" y1="12" x2="23" y2="12"/><line x1="4.22" y1="19.78" x2="5.64" y2="18.36"/><line x1="18.36" y1="5.64" x2="19.78" y2="4.22"/></svg>
+    </button>
+  </div>
+  <div class="wel">
+    <img class="wel-icon" src="icon-192.png" alt="">
+    <h1>Marko's Comic Book &amp; Manga Reader</h1>
+    <p class="tag">Reads comic archives (.cbz, .cbr, .cb7, .cbt) and PDFs offline.</p>
+    <div class="wel-actions">
+      <button class="big" id="btnHeroOpen">Open a Comic</button>
+      <button id="btnWelcomeFolder">Open Folder</button>
+    </div>
+    <p class="drophint">or drop a file anywhere</p>
+  </div>
+  <div class="homewrap">
+    <div id="recents"><h2>Continue reading</h2><div class="lib"></div></div>
+    <div id="homelib">
+      <div class="libh">
+        <h2>Library</h2>
+        <div class="libtools">
+          <div class="chips" id="libsortseg" role="group" aria-label="Sort library">
+            <button data-s="title">Title</button>
+            <button data-s="recent">Last read</button>
+            <button data-s="added">Newest</button>
+            <button data-s="progress">Progress</button>
+          </div>
+          <div class="chips" id="libgrpseg" role="group" aria-label="Group library">
+            <button data-g="series" aria-pressed="false">Series</button>
+          </div>
+          <div class="chips icons" id="libviewseg" role="group" aria-label="Library view">
+            <button data-v="grid" aria-label="Cover view" title="Cover view"></button>
+            <button data-v="list" aria-label="List view" title="List view"></button>
+          </div>
+          <button id="btnHomeScan">Scan Folder</button>
+        </div>
+      </div>
+      <div class="chips libfilters" id="libfilters"></div>
+      <div class="libgrid"></div>
+    </div>
+  </div>
+  <div id="welfoot">
+    <div class="upsell">
+      Want to get immersed into your comics or manga in much higher quality? Check out
+      <a href="https://github.com/markoshaq/mangaupscale" target="_blank" rel="noopener">my upscaling project</a>,
+      and come back for an even better experience.
+    </div>
+    <p class="wel-foot"><a href="https://github.com/markoshaq/MCBMR" target="_blank" rel="noopener">MCBMR on GitHub</a></p>
+  </div>
+</div>
+
+<div id="drop" aria-hidden="true"><div>Drop comic files or a folder</div></div>
+<div id="zoombadge" aria-hidden="true"></div>
+<div id="idxbadge" aria-hidden="true"></div>
+<div id="loupe" aria-hidden="true"><canvas></canvas></div>
+
+<div id="toast" role="status" aria-live="polite"></div>
+<div id="prog" aria-hidden="true"><div id="progfill"></div></div>
+<div id="thumb" aria-hidden="true"><canvas></canvas><div class="tl"></div></div>
+<input id="filepick" type="file" accept=".cbz,.cbr,.cb7,.cbt,.zip,.rar,.7z,.tar,.pdf" hidden>
+
+<script type="module" src="js/app.js"></script>
+</body>
+</html>

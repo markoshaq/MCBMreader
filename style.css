@@ -24,7 +24,7 @@ body {
 :focus:not(:focus-visible) { outline: none }
 :focus-visible { outline: 2px solid var(--acc); outline-offset: 1px }
 html[data-theme=light] {
-  --fg:#222; --dim:#666; --panel:rgba(245,245,245,.85); --acc:#1870cc; --onacc:#fff;
+  --fg:#222; --dim:#555; --panel:rgba(245,245,245,.85); --acc:#1870cc; --onacc:#fff;
   --line:#888; --cardbg:#f5f5f5; --danger:#c92a2a; --ondanger:#fff;
   --scrim: rgba(255,255,255,.6);
   --welbg: #ececec;
@@ -32,7 +32,7 @@ html[data-theme=light] {
 body.idle { cursor: none }
 body.nofile .hud { display: none }
 
-#viewport { position: fixed; inset: 0; touch-action: none; overflow: hidden }
+#viewport { position: fixed; inset: 0; touch-action: none; overflow: hidden; -webkit-touch-callout: none }
 #stage { position: absolute; left: 0; top: 0; transform-origin: 0 0; will-change: transform }
 @keyframes edgehit {
   0% { translate: 0 0 }
@@ -54,11 +54,13 @@ body.bg-white .spread.book { filter: drop-shadow(0 4px 24px rgba(0,0,0,.18)) }
   pointer-events: none }
 .bwrap { position: relative; display: flex; align-items: center }
 .bhalf { display: flex; align-items: center }
+.bpages { display: flex; align-items: center; filter: drop-shadow(0 4px 24px rgba(0,0,0,.45)) }
+body.bg-white .bpages { filter: drop-shadow(0 4px 24px rgba(0,0,0,.18)) }
 .bwrap canvas.page { box-shadow: none }
 .bturn { position: absolute; top: 0; pointer-events: none; transform-origin: 0 0 }
 .bshd { position: absolute; top: 0; left: 0; pointer-events: none; transform-origin: 0 0 }
 canvas.page { display: block; box-shadow: 0 4px 24px rgba(0,0,0,.45) }
-canvas.page, canvas.flowpage { filter: brightness(var(--pagefx, 1)) contrast(var(--pagefxc, 1)) }
+canvas.page, canvas.flowpage { filter: brightness(var(--pagefx, 1)) contrast(var(--pagefxc, 1)) saturate(var(--pagefxs, 1)) }
 body.bg-white canvas.page { box-shadow: 0 4px 24px rgba(0,0,0,.18) }
 
 #zoombadge {
@@ -69,6 +71,22 @@ body.bg-white canvas.page { box-shadow: 0 4px 24px rgba(0,0,0,.18) }
   font-variant-numeric: tabular-nums;
 }
 #zoombadge.on { opacity: 1 }
+#idxbadge {
+  position: fixed; left: 14px; bottom: calc(52px + env(safe-area-inset-bottom)); z-index: 12;
+  background: var(--panel); border: 1px solid var(--line); border-radius: 6px;
+  padding: 3px 10px; font-size: 12px; color: var(--dim);
+  opacity: 0; transition: opacity .3s; pointer-events: none;
+  font-variant-numeric: tabular-nums;
+}
+#idxbadge.on { opacity: 1 }
+#loupe {
+  position: fixed; left: 0; top: 0; z-index: 13; display: none; pointer-events: none;
+  width: 180px; height: 180px; border-radius: 50%; overflow: hidden;
+  border: 1px solid var(--line); background: var(--bg);
+  box-shadow: 0 6px 24px rgba(0,0,0,.5);
+}
+#loupe.on { display: block }
+#loupe canvas { display: block; width: 100%; height: 100% }
 
 
 #flow { position: absolute; inset: 0; overflow-y: auto; display: none;
@@ -77,6 +95,8 @@ body.bg-white canvas.page { box-shadow: 0 4px 24px rgba(0,0,0,.18) }
 #flowcol { margin: 0 auto; padding: 4vh 0 30vh }
 .flowholder { margin: 0 auto 14px }
 canvas.flowpage { display: block; width: 100%; height: auto }
+#flow.nosb { scrollbar-width: none }
+#flow.nosb::-webkit-scrollbar { display: none }
 
 .hud {
   position: fixed; left: 0; right: 0; z-index: 10;
@@ -122,6 +142,7 @@ button:active:not(:disabled) { background: color-mix(in srgb, var(--acc) 18%, tr
 button.on { background: var(--acc); border-color: var(--acc); color: var(--onacc) }
 button.on:active { filter: brightness(.9) }
 button:disabled { opacity: .55 }
+button[hidden] { display: none }
 button:disabled, input:disabled, select:disabled { cursor: not-allowed }
 button.icon { min-width: 32px; padding: 5px 7px }
 button svg { display: block; width: 16px; height: 16px;
@@ -174,18 +195,41 @@ body.rtl #progfill { margin-left: auto }
 #panel.on { transform: none; visibility: visible }
 body.idle #panel:not(:hover) { transform: translateX(100%) }
 body.idle #panel.on { visibility: hidden }
-#panel h2, #recents h2 {
+#panel h2, #recents h2, #homelib h2 {
   font-size: 11px; color: var(--dim); font-weight: 600;
   letter-spacing: .08em; text-transform: uppercase;
 }
 #panel h2 { margin: 14px 0 5px }
-#panel h2:first-child { margin-top: 0 }
+#panel h2:first-child, #panel summary + h2 { margin-top: 0 }
+#panel .grp { border-top: 1px solid var(--line); padding: 10px 0 12px }
+#panel .grp:first-child { border-top: 0; padding-top: 0 }
+#panel .grp:last-child { padding-bottom: 0 }
+#panel summary {
+  list-style: none; cursor: pointer; display: flex; align-items: center; gap: 6px;
+  font-size: 13px; font-weight: 600; color: var(--fg); padding: 2px 0;
+  border-radius: 4px;
+}
+#panel summary::-webkit-details-marker { display: none }
+#panel summary::after {
+  content: ''; margin-left: auto; width: 6px; height: 6px;
+  border-right: 2px solid var(--dim); border-bottom: 2px solid var(--dim);
+  transform: rotate(-45deg); transition: transform .15s;
+}
+#panel .grp[open] > summary::after { transform: rotate(45deg) }
+#panel summary:hover { color: var(--acc) }
+#panel .grp[open] > summary { margin-bottom: 8px }
+.acts { display: flex; flex-wrap: wrap; gap: 4px }
+.acts button { flex: 1 1 auto; white-space: nowrap }
 #recents h2 { margin-bottom: 10px }
 #panel .off { display: none }
 .seg { display: flex; flex-wrap: wrap; gap: 4px }
 .seg button { flex: 1 1 auto; white-space: nowrap }
 #panelrecents button { display: flex; align-items: center; gap: 8px; width: 100%;
   margin-top: 4px; text-align: left }
+#panelrecents .lrow { margin-top: 4px }
+#panelrecents .lrow > button { margin-top: 0 }
+#panelrecents .lrow > button.bmx { width: auto }
+#panelrecents .lrow > button:first-child { white-space: normal; min-width: 0 }
 #panelrecents img.rthumb { width: 20px; height: 27px; object-fit: cover;
   border-radius: 3px; background: var(--line); flex: 0 0 auto }
 #panelrecents .rn { flex: 1; min-width: 0; font-size: 12px; line-height: 1.35;
@@ -224,13 +268,13 @@ body.idle #panel.on { visibility: hidden }
   text-overflow: ellipsis; white-space: nowrap }
 .sval { color: var(--dim); font-weight: 400; font-variant-numeric: tabular-nums }
 
-#help, #drop, #ask {
+#help, #drop, #ask, #info {
   position: fixed; inset: 0; z-index: 30;
   display: none; align-items: center; justify-content: center;
   background: var(--scrim);
 }
 #drop { color: var(--fg) }
-#help.on, #drop.on, #ask.on { display: flex }
+#help.on, #drop.on, #ask.on, #info.on { display: flex }
 #drop { border: 3px dashed var(--acc); z-index: 40; font-size: 20px }
 .card {
   background: var(--cardbg); border: 1px solid var(--line); border-radius: 10px;
@@ -246,7 +290,12 @@ body.idle #panel.on { visibility: hidden }
   background: var(--cardbg); border: 1px solid var(--line); border-radius: 6px;
 }
 #askinput:focus { border-color: var(--acc) }
-#help h2, #ask h2 { font-size: 18px; margin-bottom: 12px }
+#help h2, #ask h2, #info h2 { font-size: 18px; margin-bottom: 12px }
+#info table { border-collapse: collapse; width: 100% }
+#info td { padding: 4px 14px 4px 0; vertical-align: top; color: var(--fg);
+  overflow-wrap: anywhere; -webkit-user-select: text; user-select: text }
+#info td:first-child { color: var(--dim); white-space: nowrap; width: 1% }
+#info td.sum { line-height: 1.5; font-size: 13px }
 #help table { border-collapse: collapse; margin-top: 8px }
 #help td { padding: 3px 14px 3px 0; color: var(--fg) }
 #help td:first-child { color: var(--dim); font-family: ui-monospace, monospace; white-space: nowrap }
@@ -261,11 +310,39 @@ body.idle #panel.on { visibility: hidden }
     env(safe-area-inset-bottom) env(safe-area-inset-left);
 }
 body.hasfile #welcome { display: none }
+.topright {
+  position: absolute; z-index: 1;
+  top: calc(16px + env(safe-area-inset-top));
+  right: calc(16px + env(safe-area-inset-right));
+  display: flex; align-items: center; gap: 8px;
+}
+.topright .themebtn { background: var(--panel) }
+.libcust { position: relative; display: inline-flex }
+.custom { position: absolute; top: calc(100% + 8px); right: 0; z-index: 30;
+  width: 236px; padding: 13px; border-radius: 10px; display: flex;
+  flex-direction: column; gap: 8px; text-align: left;
+  background: var(--panel); border: 1px solid var(--line);
+  backdrop-filter: blur(14px); -webkit-backdrop-filter: blur(14px);
+  box-shadow: 0 10px 34px rgba(0,0,0,.42) }
+.custom[hidden] { display: none }
+.custom .chips { flex-wrap: wrap }
+.clabel { font-size: 10.5px; font-weight: 600; letter-spacing: .07em;
+  text-transform: uppercase; color: var(--dim) }
+.swatches { display: flex; gap: 7px; flex-wrap: wrap }
+.swatches button { width: 22px; height: 22px; border-radius: 50%; padding: 0;
+  border: 2px solid transparent; background: var(--sw) }
+.swatches button.on { border-color: var(--fg) }
 .wel {
   width: min(560px, 92vw); text-align: center; padding: 32px 0;
   margin: auto;
   animation: welfade .3s ease-out;
 }
+#welcome.haslib .wel { margin: 0 auto }
+.homewrap {
+  display: none; flex: 1; width: 100%; max-width: 1100px; margin: 0 auto;
+  padding: 26px max(20px, env(safe-area-inset-right)) 40px max(20px, env(safe-area-inset-left));
+}
+#welcome.haslib .homewrap { display: block }
 #welfoot {
   flex: 0 0 auto; width: min(560px, 92vw);
   margin: 0 auto; padding: 24px 0 10px; text-align: center;
@@ -291,15 +368,23 @@ body.hasfile #welcome { display: none }
   color: var(--dim); font-size: 12px; margin: 18px auto 0; max-width: 300px;
   padding: 8px 14px; border: 1px dashed var(--line); border-radius: 8px;
 }
-#recents { margin-top: 32px; display: none; text-align: left }
+#recents { display: none; text-align: left }
 #recents.on { display: block }
 
-.themebtn {
-  position: absolute; z-index: 1;
-  top: calc(16px + env(safe-area-inset-top));
-  right: calc(16px + env(safe-area-inset-right));
-  background: var(--panel);
-}
+#homelib { margin-top: 34px }
+#homelib .libh { display: flex; align-items: center; justify-content: space-between;
+  gap: 10px; flex-wrap: wrap; margin-bottom: 12px }
+#homelib .libh h2 { margin: 0 }
+.libtools { display: flex; gap: 8px; align-items: center; flex-wrap: wrap; justify-content: flex-end }
+.chips { display: inline-flex; gap: 2px; padding: 2px;
+  background: var(--cardbg); border: 1px solid var(--line); border-radius: 9px }
+.chips button { border: 0; background: none; color: var(--dim); padding: 4px 10px;
+  border-radius: 6px; font-size: 11.5px }
+.chips button:hover { color: var(--fg) }
+.chips button.on { background: var(--acc); color: var(--onacc) }
+.chips.icons button { padding: 4px 7px }
+.chips.icons svg { width: 14px; height: 14px }
+.libfilters { margin: 0 0 14px; flex-wrap: wrap }
 .themebtn .ic-sun, .themebtn .ic-moon { display: none }
 html[data-theme=dark] .themebtn .ic-moon,
 html[data-theme=light] .themebtn .ic-sun { display: block }
@@ -339,6 +424,8 @@ body.nofile #prog { display: none }
 #thumb .tl { font-size: 11px; color: var(--dim); padding-top: 3px }
 
 #flowcol.gapless .flowholder { margin-bottom: 0 }
+#flowcol.webtoon { padding: 0 0 30vh }
+#flowcol.webtoon .flowholder { margin-bottom: 0 }
 
 #grid {
   position: fixed; inset: 0; z-index: 25; display: none;
@@ -366,6 +453,37 @@ body.nofile #prog { display: none }
 #btnGridX { position: fixed; top: max(10px, env(safe-area-inset-top));
   right: max(12px, env(safe-area-inset-right)); z-index: 26;
   background: var(--panel); border: 1px solid var(--line) }
+
+.libgrid { display: grid; grid-template-columns: repeat(auto-fill, minmax(128px, 1fr));
+  gap: 18px 14px }
+.libcell { position: relative }
+.libcell .libcard { width: 100% }
+.libcell .bmx { position: absolute; top: 4px; right: 4px; padding: 4px;
+  background: var(--panel); border-color: transparent;
+  opacity: 0; transition: opacity .15s }
+.libcell.hasx .libhide { right: 36px }
+.libcell:hover .bmx, .libcell:focus-within .bmx { opacity: 1 }
+.libcell .bmx:hover { border-color: var(--acc) }
+@media (pointer: coarse) { .libcell .bmx { opacity: .9 } }
+.libbadge { position: absolute; top: 6px; left: 6px; z-index: 1;
+  padding: 2px 7px; border-radius: 5px; pointer-events: none;
+  background: var(--acc); color: var(--onacc);
+  font-size: 10px; font-weight: 600; letter-spacing: .04em; text-transform: uppercase }
+.libbadge.dim { background: var(--cardbg); color: var(--dim); border: 1px solid var(--line) }
+.libcell.ishidden .libcard { opacity: .55 }
+.libph { width: 100%; aspect-ratio: 3/4; border: 1px solid var(--line);
+  border-left: 5px solid hsl(var(--spineh, 215deg) 48% 46%);
+  border-radius: 3px 6px 6px 3px;
+  background: linear-gradient(165deg,
+    color-mix(in srgb, hsl(var(--spineh, 215deg) 45% 44%) 15%, var(--cardbg)),
+    var(--cardbg) 62%);
+  display: grid; place-items: center;
+  padding: 12px 10px; font-size: 11px; line-height: 1.5; color: var(--dim);
+  text-align: center; overflow: hidden;
+  transition: border-color .15s, transform .18s, box-shadow .18s }
+.libph span { display: -webkit-box; -webkit-line-clamp: 5; -webkit-box-orient: vertical;
+  overflow: hidden; overflow-wrap: anywhere }
+.libcard:hover .libph { border-color: var(--acc) }
 .bmthumb { width: 20px; height: 27px; border-radius: 3px; flex: 0 0 auto }
 
 #panel input[type=range] { width: 100% }
@@ -379,8 +497,18 @@ body.nofile #prog { display: none }
   background: none; text-align: left }
 .libcard img { width: 100%; aspect-ratio: 3/4; object-fit: cover;
   border: 1px solid var(--line); border-radius: 6px; background: var(--line);
-  transition: border-color .15s }
-.libcard:hover img { border-color: var(--acc) }
+  transition: border-color .15s, transform .18s, box-shadow .18s }
+.libcard:hover img { border-color: var(--acc);
+  transform: translateY(-3px); box-shadow: 0 10px 22px rgba(0,0,0,.4) }
+.libcard:hover .libph { border-color: var(--acc);
+  transform: translateY(-3px); box-shadow: 0 10px 22px rgba(0,0,0,.4) }
+.libgroup { grid-column: 1/-1; margin: 12px 0 -6px; font-size: 11px;
+  font-weight: 600; letter-spacing: .08em; text-transform: uppercase; color: var(--dim) }
+.libgrid.rows .libgroup { margin: 10px 0 0 }
+#welcome[data-libsize=s] .libgrid { grid-template-columns: repeat(auto-fill, minmax(96px, 1fr)) }
+#welcome[data-libsize=l] .libgrid { grid-template-columns: repeat(auto-fill, minmax(170px, 1fr)) }
+#welcome[data-libsize=s] #recents .lib { grid-template-columns: repeat(auto-fill, minmax(88px, 1fr)) }
+#welcome[data-libsize=l] #recents .lib { grid-template-columns: repeat(auto-fill, minmax(152px, 1fr)) }
 .libcard .t { font-size: 12px; color: var(--dim); overflow: hidden; width: 100%;
   display: -webkit-box; -webkit-line-clamp: 2; -webkit-box-orient: vertical;
   min-height: 2.4em }
@@ -398,8 +526,8 @@ body.nofile #prog { display: none }
   #pagenav { position: static; transform: none; order: 3; flex-basis: 100%;
     justify-content: center }
   #hudtop button.icon .lbl { display: none }
-  /* all four live in the settings panel too; the bar stays two rows on a phone */
-  #btnFit, #btnDir, #btnSpread, #btnRot { display: none }
+  /* all five live in the settings panel too; the bar stays two rows on a phone */
+  #btnFit, #btnDir, #btnSpread, #btnRot, #btnInfo { display: none }
   /* folder open needs the File System Access API, which phones do not have */
   #btnFolder { display: none }
 }

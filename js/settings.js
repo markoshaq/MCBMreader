@@ -10,8 +10,9 @@ try { savedCfg = JSON.parse(ls.get('mreader.cfg', '{}')) || {}; } catch { }
 export const S = Object.assign({
   fit: 'contain', layout: 'single', dir: 'rtl', wheel: 'zoom',
   bg: 'black', cover: 'yes', anim: 'on', animspeed: 'normal', keepzoom: 'reset',
-  dim: 100, contrast: 100, floww: 96, flowgap: 'gap', slideshow: '0', preset: '',
-  prog: 'on',
+  dim: 100, contrast: 100, floww: 96, flowgap: 'gap', flowsb: 'on', slideshow: '0', preset: '',
+  prog: 'on', sat: 100, tapzone: 'normal', pairshift: 'off', crop: 'off',
+  webtoon: 'off',
 }, savedCfg);
 normalizeSettings();
 
@@ -29,11 +30,18 @@ export function normalizeSettings() {
     ['animspeed', ['slow', 'normal', 'fast'], 'normal'],
     ['keepzoom', ['reset', 'keep'], 'reset'],
     ['flowgap', ['gap', 'gapless'], 'gap'],
+    ['flowsb', ['on', 'off'], 'on'],
     ['prog', ['on', 'off'], 'on'],
+    ['tapzone', ['normal', 'narrow', 'off'], 'normal'],
+    ['pairshift', ['off', 'on'], 'off'],
+    ['crop', ['off', 'on'], 'off'],
+    ['webtoon', ['off', 'on'], 'off'],
   ]) if (!vs.includes(S[k])) S[k] = d;
   for (const [k, d, lo, hi] of [['dim', 100, 40, 100],
-    ['contrast', 100, 50, 150], ['floww', 96, 50, 100]])
-    S[k] = Math.min(hi, Math.max(lo, +S[k] || d));
+    ['contrast', 100, 50, 150], ['floww', 96, 50, 100], ['sat', 100, 0, 150]])
+    S[k] = Math.min(hi, Math.max(lo, Number.isFinite(+S[k]) && S[k] !== '' && S[k] != null ? +S[k] : d));
+  // slideshow feeds setInterval directly; a hand-edited negative would strobe
+  S.slideshow = String(Math.min(3600, Math.max(0, +S.slideshow || 0)));
 }
 
 export function saveSettings() { ls.set('mreader.cfg', JSON.stringify(S)); }
@@ -50,6 +58,9 @@ export function applyDim() {
 }
 export function applyContrast() {
   document.documentElement.style.setProperty('--pagefxc', S.contrast / 100);
+}
+export function applySat() {
+  document.documentElement.style.setProperty('--pagefxs', S.sat / 100);
 }
 export function applyProg() {
   $('prog').hidden = S.prog === 'off';

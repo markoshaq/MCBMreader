@@ -1,12 +1,13 @@
 // dialog.js - modal text input: window.prompt is blocked in installed PWAs
-import { $ } from './util.js';
+import { $, trapTab } from './util.js';
 
 const askEl = $('ask'), askInput = $('askinput'), askHint = $('askhint'), askOk = $('askok');
-let askResolve = null;
+let askResolve = null, askPrev = null;
 export function ask({ title, hint = '', value = '', type = 'text', ok = 'OK' }) {
   if (askResolve) { const r = askResolve; askResolve = null; r(null); }
   return new Promise(res => {
     askResolve = res;
+    askPrev = document.activeElement;
     $('asktitle').textContent = title;
     askHint.textContent = hint;
     askHint.style.display = hint ? '' : 'none';
@@ -25,6 +26,8 @@ function askDone(v) {
   askEl.classList.remove('on');
   const r = askResolve; askResolve = null;
   r(v);
+  if (askPrev && askPrev.isConnected) askPrev.focus();
+  askPrev = null;
 }
 $('askform').addEventListener('submit', e => { e.preventDefault(); askDone(askInput.value); });
 $('askcancel').onclick = () => askDone(null);
@@ -34,3 +37,4 @@ askEl.addEventListener('keydown', e => {
   e.stopPropagation();
   if (e.key === 'Escape') askDone(null);
 });
+trapTab(askEl);

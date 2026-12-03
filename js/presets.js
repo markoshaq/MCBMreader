@@ -2,11 +2,11 @@
 import { actions } from './actions.js';
 import { fileKey, pages } from './book.js';
 import { ask } from './dialog.js';
-import { applyFlowCol, enterFlow, exitFlow, rebuildFlow } from './flow.js';
+import { applyFlowCol, applyFlowSb, enterFlow, exitFlow, rebuildFlow } from './flow.js';
 import { resetPairs } from './layout.js';
-import { S, applyBg, applyContrast, applyDim, applyProg, normalizeSettings, saveSettings } from './settings.js';
+import { S, applyBg, applyContrast, applyDim, applyProg, applySat, normalizeSettings, saveSettings } from './settings.js';
 import { V } from './state.js';
-import { contrastslider, dimslider, flowwInput, syncFxLabels, syncPanel } from './ui.js';
+import { applyCrop, syncFxLabels, syncPanel } from './ui.js';
 import { $, X_ICON, ls, toast } from './util.js';
 import { show } from './view.js';
 
@@ -47,25 +47,27 @@ export function renderPresets() {
 function applyPreset(name) {
   const snap = getPresets()[name];
   if (!snap) return;
-  const wasFlow = S.layout === 'flow';
+  const wasFlow = S.layout === 'flow', cropWas = S.crop;
   Object.assign(S, snap);
   normalizeSettings();
   S.preset = name;
   resetPairs();
   saveSettings();
-  applyBg(); applyDim(); applyContrast(); applyFlowCol(); applyProg();
-  dimslider.value = S.dim;
-  contrastslider.value = S.contrast;
-  flowwInput.value = S.floww;
+  applyBg(); applyDim(); applyContrast(); applySat(); applyFlowCol(); applyFlowSb(); applyProg();
   syncFxLabels();
-  if (fileKey) ls.set('mreader.dir.' + fileKey, S.dir);
+  // a preset applied to an open book becomes that book's look, like picking each by hand
+  if (fileKey)
+    for (const [k, v] of [['dir', S.dir], ['layout', S.layout], ['fit', S.fit], ['off', S.pairshift], ['crop', S.crop], ['wtn', S.webtoon]])
+      ls.set(`mreader.${k}.${fileKey}`, v);
   syncPanel();
   syncPresetBtn();
   renderPresets();
   toast(`"${name}" preset applied.`);
   if (!pages.length) return;
-  if (S.layout === 'flow' && !wasFlow) { V.zoom = 1; enterFlow(); return; }
   if (wasFlow && S.layout !== 'flow') exitFlow();
+  if (S.layout === 'flow' && !wasFlow) V.zoom = 1;
+  if (S.crop !== cropWas) return applyCrop();
+  if (S.layout === 'flow' && !wasFlow) { enterFlow(); return; }
   if (S.layout === 'flow') rebuildFlow();
   else show(V.idx);
 }
@@ -113,6 +115,7 @@ function buildPresetMenu() {
   }
   for (const n of names) {
     const b = document.createElement('button');
+    b.setAttribute('role', 'menuitem');
     b.textContent = n;
     b.classList.toggle('on', n === S.preset);
     b.onclick = () => { presetMenu(false); applyPreset(n); };
@@ -121,6 +124,7 @@ function buildPresetMenu() {
   const div = document.createElement('div');
   div.className = 'mdiv';
   const s = document.createElement('button');
+  s.setAttribute('role', 'menuitem');
   s.textContent = 'Save current settings';
   s.onclick = () => { presetMenu(false); savePreset(); };
   pmenu.append(div, s);

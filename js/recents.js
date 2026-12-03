@@ -1,52 +1,119 @@
 // recents.js - recent books list; handles and presets live elsewhere
 import { actions } from './actions.js';
-import { recentHandle, writeRecent } from './book.js';
+import { fileKey, writeRecent } from './book.js';
 import { idb } from './idb.js';
-import { $, toast } from './util.js';
+import { $, EYE_OFF_ICON, X_ICON, nameHue, niceTitle, toast } from './util.js';
 
 export async function rememberRecent() {
-  if (!recentHandle) return;
   try { await writeRecent(); renderRecents(); } catch { }
 }
+
+// books are records with a file handle, or nohandle records from browsers
+// with no File System Access API (a re-pick matches them by fileKey)
+export const isBookRec = it => it && it.name &&
+  (it.nohandle || (it.handle && it.handle.kind === 'file'));
 
 // recents and their persisted page thumbs grow forever otherwise;
 // keep the newest 50 books and drop their t: thumb keys with them
 export async function pruneRecents() {
   try {
-    const books = (await idb.all()).filter(it => it && it.handle && it.handle.kind === 'file')
+    const books = (await idb.all()).filter(it => isBookRec(it) && !it.scanned)
       .sort((a, b) => b.ts - a.ts);
     const stale = books.slice(50);
     if (!stale.length) return;
-    const keys = await idb.keys();
-    for (const it of stale) {
-      await idb.del(it.k || it.name);
-      const pfx = 't:' + (it.fk || it.name) + ':';
-      for (const k of keys) if (k.startsWith(pfx)) await idb.del(k);
-      if (it.fk) try {
-        for (const k of ['pos', 'rot', 'dir', 'bmk'])
-          localStorage.removeItem('mreader.' + k + '.' + it.fk);
-      } catch { }
-    }
+    const keys = await idb.keys('thumbs');
+    for (const it of stale) await forgetRecent(it, keys);
   } catch { }
 }
 
+// drop one book and everything stored for it
+export async function forgetRecent(it, thumbKeys) {
+  try {
+    await idb.del(it.k || it.name);
+    // records from before fileKey have no fk; rebuild it from the handle
+    // so their dim:/t: keys do not orphan
+    let fk = it.fk;
+    if (!fk && it.handle && it.handle.getFile) {
+      try {
+        const f = await it.handle.getFile();
+        fk = `${it.name}:${f.size}:${f.lastModified}`;
+      } catch { }
+    }
+    const key = fk || it.name;
+    await idb.del('dim:' + key);
+    await idb.del('crop:' + key);
+    const keys = thumbKeys || await idb.keys('thumbs');
+    const pfx = 't:' + key + ':';
+    for (const k of keys) if (typeof k === 'string' && k.startsWith(pfx)) await idb.del(k, 'thumbs');
+    if (fk) try {
+      for (const k of ['pos', 'rot', 'dir', 'bmk', 'layout', 'fit', 'off', 'crop', 'zoom', 'wtn'])
+        localStorage.removeItem('mreader.' + k + '.' + fk);
+    } catch { }
+  } catch { }
+}
+
+// comicTitle wins; otherwise the filename gets cleaned up for display
+const dispName = it => it.title || niceTitle(it.name);
+
 function recLabel(it) {
   const pct = it.total ? ` · ${Math.round((it.pos + 1) / it.total * 100)}%` : '';
-  return (it.title || it.name) + pct;
+  return dispName(it) + pct;
+}
+
+// open a stored book record: grant flow for handle records, file re-pick
+// for nohandle ones
+export async function openRecentItem(it) {
+  try {
+    if (!it.handle) return actions.repickRecent(it);
+    if (it.handle.requestPermission &&
+        await it.handle.requestPermission({ mode: 'read' }) !== 'granted')
+      return toast('Permission to the file was not granted');
+    actions.openFile(await it.handle.getFile(), it.handle);
+  } catch (e) { toast(e.message); }
+}
+
+// cover card shared by the continue-reading strip and the library shelf:
+// thumb if the book was opened, a spine-marked title placeholder otherwise
+export function bookCard(it) {
+  const card = document.createElement('button');
+  card.className = 'libcard';
+  card.title = it.name;
+  if (it.thumb) {
+    const img = document.createElement('img');
+    img.alt = '';
+    const u = URL.createObjectURL(it.thumb);
+    img.src = u;
+    img.onload = img.onerror = () => URL.revokeObjectURL(u);
+    card.appendChild(img);
+  } else {
+    const ph = document.createElement('div');
+    ph.className = 'libph';
+    ph.style.setProperty('--spineh', nameHue(dispName(it)) + 'deg');
+    const s = document.createElement('span');
+    s.textContent = dispName(it);
+    ph.appendChild(s);
+    card.appendChild(ph);
+  }
+  const t = document.createElement('div');
+  t.className = 't';
+  t.textContent = dispName(it);
+  const bar = document.createElement('div');
+  bar.className = 'pbar';
+  const fill = document.createElement('i');
+  fill.style.width = (it.total ? Math.round((it.pos + 1) / it.total * 100) : 0) + '%';
+  bar.appendChild(fill);
+  card.append(t, bar);
+  card.onclick = () => openRecentItem(it);
+  return card;
 }
 
 export async function renderRecents() {
+  if (actions.renderShelf) actions.renderShelf();
   const pr = $('panelrecents');
   pr.replaceChildren();
-  if (!('showOpenFilePicker' in window)) {
-    pr.innerHTML = '<div class="hint">Needs the File System Access API: ' +
-      'Chrome/Edge, or Brave with brave://flags/#file-system-access-api enabled</div>';
-    return;
-  }
   let items = [];
   try { items = await idb.all(); } catch { return; }
-  // the dirqueue record lives in the same store but is not a book
-  items = items.filter(it => it && it.handle && it.handle.kind === 'file')
+  items = items.filter(it => isBookRec(it) && !it.scanned && !it.hidden)
     .sort((a, b) => b.ts - a.ts).slice(0, 8);
   const lib = $('recents').querySelector('.lib');
   lib.replaceChildren();
@@ -56,14 +123,7 @@ export async function renderRecents() {
     return;
   }
   for (const it of items) {
-    const open = async () => {
-      try {
-        if (it.handle.requestPermission &&
-            await it.handle.requestPermission({ mode: 'read' }) !== 'granted')
-          return toast('Permission to the file was not granted');
-        actions.openFile(await it.handle.getFile(), it.handle);
-      } catch (e) { toast(e.message); }
-    };
+    const open = () => openRecentItem(it);
     const pb = document.createElement('button');
     if (it.thumb) {
       const im = document.createElement('img');
@@ -80,28 +140,32 @@ export async function renderRecents() {
     pb.appendChild(rn);
     pb.title = it.title || it.name;
     pb.onclick = open;
-    pr.appendChild(pb);
-
-    const card = document.createElement('button');
-    card.className = 'libcard';
-    card.onclick = open;
-    const img = document.createElement('img');
-    img.alt = '';
-    if (it.thumb) {
-      const u = URL.createObjectURL(it.thumb);
-      img.src = u;
-      img.onload = img.onerror = () => URL.revokeObjectURL(u);
+    const row = document.createElement('div');
+    row.className = 'lrow';
+    row.appendChild(pb);
+    // the open book would write itself straight back on the next page turn
+    if ((it.fk || it.k) !== fileKey) {
+      const x = document.createElement('button');
+      x.className = 'bmx icon';
+      x.setAttribute('aria-label', `Remove ${dispName(it)} from recent files`);
+      x.title = 'Remove from recent files';
+      x.innerHTML = X_ICON;
+      x.onclick = async () => { await forgetRecent(it); renderRecents(); };
+      row.appendChild(x);
     }
-    const t = document.createElement('div');
-    t.className = 't';
-    t.textContent = it.title || it.name;
-    const bar = document.createElement('div');
-    bar.className = 'pbar';
-    const fill = document.createElement('i');
-    fill.style.width = (it.total ? Math.round((it.pos + 1) / it.total * 100) : 0) + '%';
-    bar.appendChild(fill);
-    card.append(img, t, bar);
-    lib.appendChild(card);
+    pr.appendChild(row);
+
+    const cell = document.createElement('div');
+    cell.className = 'libcell';
+    cell.appendChild(bookCard(it));
+    const hb = document.createElement('button');
+    hb.className = 'bmx icon';
+    hb.setAttribute('aria-label', `Hide ${dispName(it)} from continue reading`);
+    hb.title = 'Hide from continue reading';
+    hb.innerHTML = EYE_OFF_ICON;
+    hb.onclick = async () => { await idb.put(it.k, { ...it, hidden: true }); renderRecents(); };
+    cell.appendChild(hb);
+    lib.appendChild(cell);
   }
 }
 
@@ -111,7 +175,7 @@ export async function reopenLast() {
   if (!('showOpenFilePicker' in window)) return;
   let items = [];
   try { items = await idb.all(); } catch { return; }
-  const it = items.filter(it => it && it.handle && it.handle.kind === 'file')
+  const it = items.filter(it => it && !it.scanned && !it.hidden && it.handle && it.handle.kind === 'file')
     .sort((a, b) => b.ts - a.ts)[0];
   if (!it) return;
   try {

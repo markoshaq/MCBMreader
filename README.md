@@ -1,69 +1,74 @@
 # Marko's Comic Book & Manga Reader
 
-A comic archive reader (.cbz / .cbr / .cb7 / .cbt / .zip / .rar / .tar / .pdf)
-that runs fully in the browser. No
-build step, no server side, nothing is uploaded. Works on GitHub Pages and
-handles very large files. Installable as a PWA; on Chrome/Edge it can
-register as a comic file opener.
+Read comics without installing anything. Open a
+.cbz/.cbr/.cb7/.cbt/.zip/.rar/.7z/.tar/.pdf or a whole folder by picker,
+drag and drop, recents, file handler, or `?src=URL`. No upload, no
+account, it all runs in the browser. Ships as an installable PWA and,
+on Chrome/Edge, registers as a comic file opener.
 
-## Use it
-
-Serve the folder over http; ES modules do not run from `file://`:
+## Read it
 
 ```
 python3 -m http.server
-# then visit http://localhost:8000/
+# http://localhost:8000/
 ```
 
-For GitHub Pages: put the folder contents at your repo root (or a `docs/`
-folder) and enable Pages. `manifest.webmanifest`, `sw.js`, and the icons all
-need to ship together.
+ES modules need http(s); `file://` will not work. For GitHub Pages put
+the folder at the repo root (or `docs/`) and enable Pages;
+`manifest.webmanifest`, `sw.js`, and the icons must ship together.
 
-## Features
+## While you read
 
-- Open .cbz, .cbr, .cb7, .cbt, .pdf or a whole folder by picker, drag and
-  drop, recent files, file handler, or `?src=URL`.
-- Folder open queues every archive in the directory: turning past the last
-  page opens the next file, before the first opens the previous one. The
-  queue survives restarts when the browser still holds the folder grant.
-- ComicInfo.xml is read for real titles (Series v3 #7) in the title bar,
-  recents, and library cards.
-- Recent files show cover thumbnails and reading progress, and resume at
-  your page. Needs the File System Access API: Chrome/Edge/Opera, or Brave
-  with brave://flags/#file-system-access-api. Not available in Safari or
-  Firefox.
-- Very large files (1GB+) are fine: pages are sliced and decoded on demand.
-- Fit screen / width / height / 100%, wheel or pinch zoom, drag to pan,
-  double click or double tap to zoom, rotate 0/90/180/270.
-- Works on phones: controls reflow to two rows, tap targets are touch
-  sized, and the scroll layout supports touch pan and pinch.
-- Optional slide animation on page turns, and a keep-zoom mode that holds
-  your zoom level and view position across turns.
-- Single page, two page spread, or continuous scroll with adjustable column
-  width and gapless mode. Landscape pages show alone so scanned spreads
-  stay whole. Right to left is remembered per book.
-- Page brightness and contrast sliders, bookmarks with thumbnails (b),
-  thumbnail scrubber on the page slider, click the page counter or press g
-  to jump to a page, or press t for a grid of every page.
-- Optional slideshow turns pages on a timer and rolls into the next file
-  in the folder.
-- Settings persist per browser, reading position and bookmarks per file.
-- Dark and light interface themes, separate from the reading background.
-  Toggle on the welcome screen or in settings.
-- Full keyboard map, press `?` in the reader to see it.
+- Single page, two-page spread, or continuous scroll with adjustable
+  column width and gapless mode. Landscape pages get their own page so
+  scanned spreads stay whole. If a scan's spreads are off by one,
+  shift the pairing. Layout, fit and reading direction are remembered
+  per book, so manga stays RTL.
+- Zoom into the line work: fit screen/width/height/100%, wheel or
+  pinch zoom, drag pan, double click or double tap, rotate
+  0/90/180/270, plus brightness, contrast and saturation sliders.
+  Trim margins cuts the blank border off scans. Press l or long press
+  for a magnifier.
+- Turn pages your way: optional slide animation, keep-zoom mode that
+  holds zoom and position across turns, and a slideshow on a timer
+  that rolls into the next queued file.
+- Find any page: click the page counter or press g to jump, t for a
+  grid of every page, the slider's thumbnail scrubber to skim,
+  bookmarks with thumbnails on b. Backspace goes back after a big jump.
+  i shows ComicInfo.xml or PDF metadata, e saves the page as a PNG.
+- It remembers you: position, rotation, direction, layout, fit and
+  bookmarks save per file; settings save per browser. Recents can be
+  removed one at a time from the panel. Recents show covers and
+  progress and resume where you stopped. Dark and light themes,
+  separate from the reading background.
+- Whole libraries: open a folder and every archive queues up; turning
+  past the last page opens the next file, before the first opens the
+  previous, and [ ] skip between books. The queue survives restarts
+  while the browser holds the folder grant. Dropping several files or
+  a folder queues them the same way. The installed app on Android
+  shows up in the share menu.
+- Works on phones: controls reflow to two rows, scroll mode takes
+  touch pan and pinch. Press `?` for the full keyboard map.
 
-## How it works
+## Good to know
 
-- CBZ is parsed natively: EOCD/ZIP64 central directory plus
-  `DecompressionStream`. No dependencies.
-- CBR, CB7 and CBT use libarchive.js wasm from jsdelivr, lazy per-page
-  extraction in a Web Worker. PDF uses pdf.js, also lazy from jsdelivr.
-  First non-zip open needs network once; the service worker caches it after.
-- Decoded pages are cached in a small LRU and re-decoded at higher resolution
-  when you zoom deep, so memory stays bounded even with huge pages.
+- Big files are fine (1GB+): pages slice and decode on demand. First
+  open of a large .cbr in spread or scroll layout decodes every page
+  once for dimensions; dims persist after that.
+- Needs Chrome 111+, Firefox 113+, or Safari 16.4+
+  (`DecompressionStream`, `color-mix`).
+- Recents and the folder queue need the File System Access API:
+  Chrome/Edge/Opera, or Brave with
+  brave://flags/#file-system-access-api. Safari and Firefox read fine
+  and keep recents without handles: clicking a card asks for the file
+  once, then your page and settings come back.
+- rar/7z/tar and pdf lazy-load libarchive.js/pdf.js from jsdelivr on
+  first open; the service worker caches them after. The first non-zip
+  open needs network once.
+- ZipCrypto-encrypted zips prompt for a password; AES-encrypted zips
+  are not supported. ComicInfo.xml fills in real titles in the title
+  bar, recents, and library cards.
 
-Needs Chrome 80+, Firefox 113+, or Safari 16.4+ (`DecompressionStream`).
-
-For sharper pages, run archives through
+For sharper pages, run books through
 [mangaupscale](https://github.com/markoshaq/mangaupscale) first: it
 upscales cbz/cbr pages 4x.

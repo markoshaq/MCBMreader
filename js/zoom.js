@@ -1,18 +1,25 @@
 // zoom.js - zoom, pan, pinch, swipe, wheel, tap gestures
 import { actions } from './actions.js';
+import { savePos } from './book.js';
 import { cvCache, fillCanvas } from './decode.js';
 import { flowZoom, flowZoomAt } from './flow.js';
 import { zoomBadge } from './hud.js';
 import { applyTransform, neededDecodeW, scale, spreadDims } from './layout.js';
 import { S, reducedMotion } from './settings.js';
 import { V } from './state.js';
-import { stage, viewport } from './util.js';
+import { $, flow, stage, viewport } from './util.js';
 import { next, prev } from './view.js';
 
+let animSeq = 0;
 function animStage(ms = 180) {
   if (reducedMotion()) return;
   stage.style.transition = `transform ${ms}ms ease-out`;
-  stage.addEventListener('transitionend', () => { stage.style.transition = ''; }, { once: true });
+  // a transform that does not change fires no transitionend; without the
+  // timeout fallback the style would stick and animate the next turn
+  const seq = ++animSeq;
+  const done = () => { if (seq === animSeq) stage.style.transition = ''; };
+  stage.addEventListener('transitionend', done, { once: true });
+  setTimeout(done, ms + 80);
 }
 
 export function zoomAt(cx, cy, factor) {
@@ -25,10 +32,11 @@ export function zoomAt(cx, cy, factor) {
   applyTransform();
   zoomBadge();
   settleDecode();
+  savePos();
 }
 
 let decodeTimer = 0;
-function settleDecode() {
+export function settleDecode() {
   clearTimeout(decodeTimer);
   decodeTimer = setTimeout(() => {
     stage.querySelectorAll('canvas.page').forEach(el => {
@@ -47,7 +55,20 @@ let gesture = null;
 let tapTimer = 0, lastTapT = 0, lastTapX = 0, lastTapY = 0;
 
 viewport.addEventListener('pointerdown', e => {
+  // a click while the mouse magnifier is up just puts it away
+  if (loupeOn && e.pointerType === 'mouse') { loupeOff(); return; }
   pointers.set(e.pointerId, { x: e.clientX, y: e.clientY });
+  clearTimeout(pressT);
+  if (pointers.size === 1 && e.pointerType !== 'mouse') {
+    const id = e.pointerId, x0 = e.clientX, y0 = e.clientY;
+    pressT = setTimeout(() => {
+      const p = pointers.get(id);
+      if (!p || pointers.size !== 1 || Math.hypot(p.x - x0, p.y - y0) > 10) return;
+      clearTimeout(tapTimer);
+      gesture = { mode: 'loupe' };
+      loupeShow(true, p.x, p.y);
+    }, 500);
+  }
   try { viewport.setPointerCapture(e.pointerId); } catch { }
   stage.style.transition = '';   // kill any in-flight transform animation
   if (pointers.size === 1) clearTimeout(tapTimer);   // a second tap kills the pending single tap
@@ -70,8 +91,11 @@ viewport.addEventListener('pointerdown', e => {
 
 viewport.addEventListener('pointermove', e => {
   if (!pointers.has(e.pointerId)) return;
+  const last = pointers.get(e.pointerId);
+  const moved = Math.abs(e.clientX - last.x) + Math.abs(e.clientY - last.y);
   pointers.set(e.pointerId, { x: e.clientX, y: e.clientY });
   if (!gesture) return;
+  if (gesture.mode === 'loupe') { loupeX = e.clientX; loupeY = e.clientY - LOUPE_LIFT; return; }
   if (gesture.mode === 'pinch' && pointers.size >= 2) {
     const [a, b] = [...pointers.values()];
     const d = Math.hypot(a.x - b.x, a.y - b.y) || 1;
@@ -80,10 +104,10 @@ viewport.addEventListener('pointermove', e => {
   } else if (gesture.mode === 'pan') {
     V.tx = gesture.tx0 + e.clientX - gesture.x0;
     V.ty = gesture.ty0 + e.clientY - gesture.y0;
-    gesture.moved += Math.abs(e.movementX) + Math.abs(e.movementY);
+    gesture.moved += moved;
     applyTransform();
   } else if (gesture.mode === 'swipe') {
-    gesture.moved += Math.abs(e.movementX) + Math.abs(e.movementY);
+    gesture.moved += moved;
     gesture.dx = e.clientX - gesture.x0;
     gesture.dy = e.clientY - gesture.y0;
   }
@@ -92,6 +116,11 @@ viewport.addEventListener('pointermove', e => {
 viewport.addEventListener('pointerup', e => {
   pointers.delete(e.pointerId);
   viewport.style.cursor = '';
+  clearTimeout(pressT);
+  if (gesture && gesture.mode === 'loupe') {
+    if (!pointers.size) { gesture = null; loupeOff(); }
+    return;
+  }
   if (gesture && gesture.mode === 'pinch' && pointers.size === 1) {
     // pinch done but one finger is still down: keep dragging, no re-touch needed
     if (S.layout === 'flow') { gesture = null; return; }
@@ -109,7 +138,9 @@ viewport.addEventListener('pointerup', e => {
     if (now - lastTapT > 280 || !near) {
       lastTapT = now; lastTapX = e.clientX; lastTapY = e.clientY;
       const x = e.clientX / viewport.clientWidth;
-      const zone = S.layout === 'flow' ? 'mid' : x < 0.3 ? 'back' : x > 0.7 ? 'fwd' : 'mid';
+      const edge = S.tapzone === 'narrow' ? 0.2 : 0.3;
+      const zone = S.layout === 'flow' || S.tapzone === 'off' ? 'mid'
+        : x < edge ? 'back' : x > 1 - edge ? 'fwd' : 'mid';
       tapTimer = setTimeout(() => {
         if (zone === 'mid') actions.toggleIdle();
         else ((zone === 'fwd') !== (S.dir === 'rtl')) ? next() : prev();
@@ -124,7 +155,15 @@ viewport.addEventListener('pointerup', e => {
     ((g.dx < 0) !== (S.dir === 'rtl')) ? next() : prev();
   }
 });
-viewport.addEventListener('pointercancel', e => { pointers.delete(e.pointerId); gesture = null; });
+viewport.addEventListener('pointercancel', e => {
+  pointers.delete(e.pointerId);
+  clearTimeout(pressT);
+  if (gesture && gesture.mode === 'loupe') loupeOff();
+  gesture = null;
+});
+viewport.addEventListener('contextmenu', e => { if (loupeOn || e.pointerType === 'touch') e.preventDefault(); });
+// a touch magnifier in scroll layout must not also scroll the column
+flow.addEventListener('touchmove', e => { if (loupeOn && e.cancelable) e.preventDefault(); }, { passive: false });
 
 viewport.addEventListener('wheel', e => {
   if (S.layout === 'flow') {
@@ -157,6 +196,7 @@ export function resetZoom() {
   V.ty = (viewport.clientHeight - spreadDims().h * s) / 2;
   animStage();
   applyTransform(); settleDecode(); zoomBadge();
+  savePos();
 }
 
 function zoomToggleAt(x, y) {
@@ -164,4 +204,61 @@ function zoomToggleAt(x, y) {
     animStage();
     zoomAt(x, y, 2.5 / V.zoom);
   } else resetZoom();
+}
+
+// ---------- magnifier ----------
+
+const loupeEl = $('loupe'), loupeCv = loupeEl.querySelector('canvas');
+const LOUPE = 180, LOUPE_ZOOM = 2.5;
+let loupeOn = false, loupeX = 0, loupeY = 0, loupeRAF = 0, pressT = 0, mouseX = -1, mouseY = -1;
+// on touch the lens sits above the finger so the finger does not cover it
+let LOUPE_LIFT = 0;
+window.addEventListener('pointermove', e => {
+  if (e.pointerType !== 'mouse') return;
+  mouseX = e.clientX; mouseY = e.clientY;
+  if (loupeOn && !gesture) { loupeX = mouseX; loupeY = mouseY; }
+}, { passive: true });
+
+function loupeShow(on, x, y, touch = true) {
+  loupeOn = on;
+  loupeEl.classList.toggle('on', on);
+  if (!on) { cancelAnimationFrame(loupeRAF); loupeRAF = 0; return; }
+  LOUPE_LIFT = touch ? LOUPE * .7 : 0;
+  loupeX = x; loupeY = y - LOUPE_LIFT;
+  if (!loupeRAF) loupeRAF = requestAnimationFrame(drawLoupe);
+}
+export function loupeToggle() {
+  if (loupeOn) return loupeOff();
+  const x = mouseX >= 0 ? mouseX : innerWidth / 2, y = mouseY >= 0 ? mouseY : innerHeight / 2;
+  loupeShow(true, x, y, false);
+}
+export function loupeOff() {
+  if (gesture && gesture.mode === 'loupe') gesture = null;
+  loupeShow(false);
+}
+
+// redrawn every frame so page turns, scrolling and decodes show up live
+function drawLoupe() {
+  loupeRAF = 0;
+  if (!loupeOn) return;
+  const dpr = devicePixelRatio || 1, n = Math.round(LOUPE * dpr);
+  if (loupeCv.width !== n) { loupeCv.width = n; loupeCv.height = n; }
+  const g = loupeCv.getContext('2d');
+  g.clearRect(0, 0, n, n);
+  const cx = Math.max(LOUPE / 2, Math.min(innerWidth - LOUPE / 2, loupeX));
+  const cy = Math.max(LOUPE / 2, Math.min(innerHeight - LOUPE / 2, loupeY));
+  loupeEl.style.transform = `translate(${cx - LOUPE / 2}px,${cy - LOUPE / 2}px)`;
+  // the point under the finger or cursor, not the clamped lens centre
+  const px = loupeX, py = loupeY + LOUPE_LIFT, half = LOUPE / 2 / LOUPE_ZOOM;
+  g.filter = `brightness(${S.dim / 100}) contrast(${S.contrast / 100}) saturate(${S.sat / 100})`;
+  g.imageSmoothingQuality = 'high';
+  const sel = S.layout === 'flow' ? '#flowcol canvas.flowpage' : '#stage canvas.page';
+  for (const cv of document.querySelectorAll(sel)) {
+    if (!cv.width) continue;
+    const r = cv.getBoundingClientRect();
+    if (r.right < px - half || r.left > px + half || r.bottom < py - half || r.top > py + half) continue;
+    g.drawImage(cv, ((r.left - px) * LOUPE_ZOOM + LOUPE / 2) * dpr, ((r.top - py) * LOUPE_ZOOM + LOUPE / 2) * dpr,
+      r.width * LOUPE_ZOOM * dpr, r.height * LOUPE_ZOOM * dpr);
+  }
+  loupeRAF = requestAnimationFrame(drawLoupe);
 }

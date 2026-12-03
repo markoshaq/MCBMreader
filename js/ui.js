@@ -1,21 +1,26 @@
 // ui.js - panel, settings controls, keyboard, hud, drag/drop
 
 import { actions } from './actions.js';
-import { fileKey, pages, recentHandle } from './book.js';
-import { cvCache } from './decode.js';
-import { applyFlowCol, enterFlow, exitFlow, flowKeyScroll, flowKeyStop, flowZoom, rebuildFlow, scheduleFlowWidths, scrollToPage } from './flow.js';
+import { ARCHIVE_EXT } from './archive.js';
+import { bookFile, comicInfo, fileKey, nextFileHandle, pages } from './book.js';
+import { resetCanvases } from './decode.js';
+import { applyFlowCol, applyFlowSb, enterFlow, exitFlow, flowKeyScroll, flowKeyStop, flowZoom, flowZoomAt, rebuildFlow, scheduleFlowWidths, scrollToPage } from './flow.js';
 import { idb } from './idb.js';
 import { applyTransform, resetPairs, spreadMode } from './layout.js';
-import { renderRecents } from './recents.js';
-import { S, applyBg, applyContrast, applyDim, applyProg, saveSettings } from './settings.js';
+import { scanFolder } from './library.js';
+import { forgetRecent, isBookRec, renderRecents } from './recents.js';
+import { S, applyBg, applyContrast, applyDim, applyProg, applySat, saveSettings } from './settings.js';
 import { V } from './state.js';
-import { closeGrid, drawTicks, gridEl, gridXPos, openGrid } from './thumbs.js';
-import { $, ls, slider, toast, viewport } from './util.js';
-import { applySlideshow, gotoPage, next, prev, show, toggleBookmark } from './view.js';
-import { resetZoom, zoomAt } from './zoom.js';
+import { closeGrid, drawTicks, gridEl, gridXPos, openGrid, prefetchThumbs, resetThumbs } from './thumbs.js';
+import { $, extOf, ls, slider, toast, trapTab, viewport } from './util.js';
+import { applySlideshow, gotoPage, histBack, jump, next, openSibling, prev, savePages, show, toggleBookmark } from './view.js';
+import { loupeOff, loupeToggle, resetZoom, settleDecode, zoomAt } from './zoom.js';
 
 const pmenu = $('presetmenu');
 actions.setPanel = setPanel; actions.syncPanel = syncPanel; actions.toggleIdle = toggleIdle;
+actions.closeInfo = closeInfo;
+// per-file state only pays off for books that can be reopened
+const perFile = (k, v) => { if (fileKey) ls.set(`mreader.${k}.${fileKey}`, v); };
 
 const LAYOUT_ICON = {
   single: '<svg aria-hidden="true" viewBox="0 0 24 24"><path d="M15 2H6a2 2 0 0 0-2 2v16a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2V7Z"/><path d="M14 2v4a2 2 0 0 0 2 2h4"/></svg>',
@@ -27,10 +32,15 @@ const FIT_LABEL = { contain: 'Fit', width: 'Wide', height: 'Tall', orig: '1:1' }
 
 export function syncPanel() {
   document.body.classList.toggle('rtl', S.dir === 'rtl');
-  // sections that only apply to the active layout stay out of the way
-  const onlyGrp = S.layout;
-  document.querySelectorAll('#panel [data-only]').forEach(el =>
-    el.classList.toggle('off', el.dataset.only !== onlyGrp));
+  // book-to-book buttons are the touch equivalent of [ and ]
+  $('btnPrevBook').hidden = !nextFileHandle(-1);
+  $('btnNextBook').hidden = !nextFileHandle(1);
+  // sections that only apply to the active layout stay out of the way,
+  // and webtoon hides the controls that no longer mean anything
+  const onlyGrp = S.layout, wtn = S.layout === 'flow' && S.webtoon === 'on';
+  document.querySelectorAll('#panel [data-only], #panel [data-nowtn]').forEach(el =>
+    el.classList.toggle('off',
+      (el.dataset.only && el.dataset.only !== onlyGrp) || (wtn && 'nowtn' in el.dataset)));
   document.querySelectorAll('.seg').forEach(seg => {
     const k = seg.dataset.set;
     seg.querySelectorAll('button').forEach(b => {
@@ -62,12 +72,17 @@ $('filepick').addEventListener('change', e => {
   e.target.value = '';
 });
 $('btnOpen').onclick = () => actions.pickFile();
-$('btnWelcomeOpen').onclick = () => actions.pickFile();
+$('btnHeroOpen').onclick = () => actions.pickFile();
 $('btnFolder').onclick = () => actions.pickFolder();
 $('btnWelcomeFolder').onclick = () => actions.pickFolder();
+$('btnLibrary').onclick = () => { setPanel(false); actions.closeFile(); };
+$('btnScan').onclick = () => { setPanel(false); scanFolder(); };
+$('btnHomeScan').onclick = () => scanFolder();
 if (!('showDirectoryPicker' in window)) {
   $('btnFolder').style.display = 'none';
   $('btnWelcomeFolder').style.display = 'none';
+  $('btnScan').style.display = 'none';
+  $('btnHomeScan').style.display = 'none';
 }
 const themeBtn = $('btnTheme');
 const syncThemeBtn = () => themeBtn.setAttribute('aria-pressed', document.documentElement.dataset.theme === 'light' ? 'true' : 'false');
@@ -81,6 +96,51 @@ function setTheme(t) {
 }
 themeBtn.onclick = () =>
   setTheme(document.documentElement.dataset.theme === 'light' ? 'dark' : 'light');
+// home customization popover: accent swatches and cover size
+const customEl = $('custom'), accSw = $('accswatches'), sizeSeg = $('sizeseg');
+const ACCENTS = [
+  ['', 'Default'], ['#a78bfa', 'Violet'], ['#34d399', 'Green'], ['#fb923c', 'Orange'],
+  ['#f472b6', 'Pink'], ['#ef4444', 'Red'], ['#22d3ee', 'Cyan'], ['#eab308', 'Gold'],
+];
+const accCur = () => { try { return JSON.parse(ls.get('mreader.acc', 'null') || 'null')?.a || ''; } catch { return ''; } };
+for (const [a, label] of ACCENTS) {
+  const b = document.createElement('button');
+  b.style.setProperty('--sw', a || 'var(--acc)');
+  b.title = `${label} accent`;
+  b.setAttribute('aria-label', `${label} accent`);
+  b.dataset.a = a;
+  b.classList.toggle('on', a === accCur());
+  b.onclick = () => {
+    const r = document.documentElement.style;
+    if (a) {
+      r.setProperty('--acc', a); r.setProperty('--onacc', '#101014');
+      ls.set('mreader.acc', JSON.stringify({ a, o: '#101014' }));
+    } else {
+      r.removeProperty('--acc'); r.removeProperty('--onacc'); ls.set('mreader.acc', '');
+    }
+    for (const x of accSw.children) x.classList.toggle('on', x.dataset.a === a);
+  };
+  accSw.appendChild(b);
+}
+const applySize = () => {
+  const z = ls.get('mreader.libsize', 'm');
+  $('welcome').dataset.libsize = z;
+  for (const b of sizeSeg.children) b.classList.toggle('on', b.dataset.z === z);
+};
+sizeSeg.onclick = e => {
+  const b = e.target.closest('button[data-z]');
+  if (b) { ls.set('mreader.libsize', b.dataset.z); applySize(); }
+};
+applySize();
+$('btnCustom').onclick = e => {
+  e.stopPropagation();
+  customEl.hidden = !customEl.hidden;
+  e.currentTarget.setAttribute('aria-expanded', String(!customEl.hidden));
+};
+document.addEventListener('pointerdown', e => {
+  if (!customEl.hidden && !customEl.contains(e.target) && !e.target.closest('#btnCustom'))
+    customEl.hidden = true;
+});
 // beforeinstallprompt only fires in Chromium; the button stays hidden
 // elsewhere and whenever the app is already installed
 const btnInstall = $('btnInstall');
@@ -102,7 +162,10 @@ btnInstall.onclick = async () => {
   btnInstall.style.display = 'none';
 };
 $('btnClearRecents').onclick = async () => {
-  try { await idb.clear(); } catch { }
+  try {
+    const items = await idb.all();
+    for (const it of items.filter(x => isBookRec(x) && !x.scanned)) await forgetRecent(it);
+  } catch { }
   renderRecents();
 };
 // two-click confirm instead of a blocking dialog
@@ -116,7 +179,7 @@ $('btnReset').onclick = async () => {
   }
   b.disabled = true;
   b.textContent = 'Resetting';
-  try { await idb.clear(); } catch { }
+  try { await idb.clear(); await idb.clear('thumbs'); } catch { }
   try {
     for (let i = localStorage.length - 1; i >= 0; i--) {
       const k = localStorage.key(i);
@@ -125,7 +188,8 @@ $('btnReset').onclick = async () => {
   } catch { }
   try {
     const ks = await caches.keys();
-    await Promise.all(ks.map(k => caches.delete(k)));
+    await Promise.all(ks.filter(k => k.startsWith('mreader-'))
+      .map(k => caches.delete(k)));
   } catch { }
   location.reload();
 };
@@ -138,6 +202,7 @@ slider.addEventListener('input', () => {
 });
 export function setFit(f) {
   S.fit = f; saveSettings(); syncPanel();
+  perFile('fit', f);
   V.zoom = 1;
   if (S.layout === 'flow') { scheduleFlowWidths(); return; }
   resetZoom();
@@ -146,8 +211,8 @@ $('btnFit').onclick = () => setFit(FITS[(FITS.indexOf(S.fit) + 1) % FITS.length]
 
 export function rotateBy(d) {
   V.rot = (V.rot + d + 360) % 360;
-  if (fileKey && recentHandle) ls.set('mreader.rot.' + fileKey, String(V.rot));   // per file, not global
-  cvCache.forEach(r => r.cv.width = 0); cvCache.clear();
+  perFile('rot', String(V.rot));   // per file, not global
+  resetCanvases();
   resetPairs();   // rotating flips which pages count as wide
   syncPanel();
   if (S.layout === 'flow') { rebuildFlow(); return; }
@@ -157,7 +222,7 @@ $('btnRot').onclick = () => rotateBy(90);
 
 function setDir(d) {
   S.dir = d; saveSettings(); syncPanel();
-  if (fileKey && recentHandle) ls.set('mreader.dir.' + fileKey, d);   // manga stays rtl, western stays ltr
+  perFile('dir', d);   // manga stays rtl, western stays ltr
   resetPairs();   // the cover's resting cell depends on reading direction
   if (S.layout !== 'flow') show(V.idx);
 }
@@ -167,20 +232,40 @@ const LAYOUTS = ['single', 'double', 'flow'];
 export function setLayout(l) {
   if (S.layout === 'flow' && l !== 'flow') { exitFlow(); V.zoom = 1; }
   S.layout = l; saveSettings(); syncPanel();
+  perFile('layout', l);
   if (l === 'flow') { V.zoom = 1; enterFlow(); }
   else show(V.idx);
 }
 $('btnSpread').onclick = () => setLayout(LAYOUTS[(LAYOUTS.indexOf(S.layout) + 1) % LAYOUTS.length]);
 
 export const dimslider = $('dimslider'), contrastslider = $('contrastslider'), flowwInput = $('floww');
+export const satslider = $('satslider');
 export const syncFxLabels = () => {
   dimslider.value = S.dim;
   contrastslider.value = S.contrast;
+  satslider.value = S.sat;
   flowwInput.value = S.floww;
   $('dimval').textContent = S.dim + '%';
   $('contrastval').textContent = S.contrast + '%';
+  $('satval').textContent = S.sat + '%';
   $('flowwval').textContent = S.floww + '%';
 };
+satslider.addEventListener('input', () => {
+  S.sat = +satslider.value;
+  applySat();
+  saveSettings();
+  syncFxLabels();
+});
+// trimmed and full pages differ in size: every cached frame and thumb is stale
+export function applyCrop() {
+  resetCanvases(); resetPairs(); resetThumbs();
+  if (!pages.length) return;
+  prefetchThumbs();
+  if (S.layout === 'flow') enterFlow(); else show(V.idx);
+}
+$('btnSavePage').onclick = savePages;
+$('btnPrevBook').onclick = () => { setPanel(false); openSibling(-1, true); };
+$('btnNextBook').onclick = () => { setPanel(false); openSibling(1); };
 dimslider.addEventListener('input', () => {
   S.dim = +dimslider.value;
   applyDim();
@@ -224,8 +309,17 @@ document.addEventListener('fullscreenchange', () =>
   $('btnFs').innerHTML = document.fullscreenElement ? FS_ICON.exit : FS_ICON.enter);
 if (!document.documentElement.requestFullscreen) $('btnFs').style.display = 'none';
 
-function openHelp() { $('help').classList.add('on'); $('btnHelpX').focus(); }
-function closeHelp() { $('help').classList.remove('on'); }
+let helpPrev = null;
+function openHelp() {
+  helpPrev = document.activeElement;
+  $('help').classList.add('on'); $('btnHelpX').focus();
+}
+function closeHelp() {
+  $('help').classList.remove('on');
+  if (helpPrev && helpPrev.isConnected) helpPrev.focus();
+  helpPrev = null;
+}
+trapTab($('help'));
 $('btnHelp').onclick = openHelp;
 $('btnHelpX').onclick = closeHelp;
 $('help').addEventListener('click', e => { if (e.target.id === 'help') closeHelp(); });
@@ -246,6 +340,7 @@ document.querySelectorAll('.seg').forEach(seg => {
       S.flowgap = v; applyFlowCol();
       if (S.layout === 'flow') rebuildFlow();
     }
+    else if (k === 'flowsb') { S.flowsb = v; applyFlowSb(); }
     else if (k === 'wheel') S.wheel = v;
     else if (k === 'anim') S.anim = v;
     else if (k === 'animspeed') S.animspeed = v;
@@ -253,6 +348,18 @@ document.querySelectorAll('.seg').forEach(seg => {
     else if (k === 'slideshow') { S.slideshow = v; applySlideshow(); }
     else if (k === 'prog') { S.prog = v; applyProg(); }
     else if (k === 'cover') { S.cover = v; resetPairs(); if (spreadMode()) show(V.idx); }
+    else if (k === 'pairshift') {
+      S.pairshift = v; perFile('off', v);
+      resetPairs(); if (spreadMode()) show(V.idx);
+    }
+    else if (k === 'tapzone') S.tapzone = v;
+    else if (k === 'crop') { if (S.crop !== v) { S.crop = v; perFile('crop', v); applyCrop(); } }
+    else if (k === 'webtoon') {
+      if (S.webtoon !== v) {
+        S.webtoon = v; perFile('wtn', v); applyFlowCol();
+        if (S.layout === 'flow') rebuildFlow();
+      }
+    }
     else if (k === 'rot') {
       const d = (+v - V.rot + 360) % 360;
       if (d) rotateBy(d);
@@ -260,6 +367,56 @@ document.querySelectorAll('.seg').forEach(seg => {
     saveSettings(); syncPanel();
   });
 });
+
+// panel groups remember open/closed; chrome state like the theme, not part of S
+let grpState = {};
+try { grpState = JSON.parse(ls.get('mreader.grp', '{}')) || {}; } catch { }
+document.querySelectorAll('#panel details.grp').forEach(d => {
+  const g = d.dataset.grp;
+  if (typeof grpState[g] === 'boolean') d.open = grpState[g];
+  d.addEventListener('toggle', () => {
+    grpState[g] = d.open;
+    ls.set('mreader.grp', JSON.stringify(grpState));
+  });
+});
+
+// book info: comicinfo.xml or pdf metadata, then the file itself
+const infoEl = $('info');
+let infoPrev = null;
+const fmtSize = n => n >= 1e9 ? (n / 1e9).toFixed(2) + ' GB'
+  : n >= 1e6 ? (n / 1e6).toFixed(1) + ' MB' : Math.max(1, Math.round(n / 1e3)) + ' KB';
+function openInfo() {
+  if (!pages.length) return;
+  const rows = [...(Array.isArray(comicInfo) ? comicInfo : [])];
+  if (bookFile) rows.push(['File', bookFile.name], ['Size', fmtSize(bookFile.size)]);
+  const ext = bookFile ? extOf(bookFile.name).slice(1) : '';
+  if (ext) rows.push(['Format', ext.toUpperCase()]);
+  rows.push(['Pages', String(pages.length)]);
+  const t = $('infotable');
+  t.replaceChildren();
+  for (const [k, v] of rows) {
+    const tr = document.createElement('tr');
+    const a = document.createElement('td'), b = document.createElement('td');
+    a.textContent = k; b.textContent = v;
+    if (k === 'Summary') b.className = 'sum';
+    tr.append(a, b);
+    t.appendChild(tr);
+  }
+  infoPrev = document.activeElement;
+  infoEl.classList.add('on');
+  $('btnInfoX').focus();
+}
+export function closeInfo() {
+  if (!infoEl.classList.contains('on')) return;
+  infoEl.classList.remove('on');
+  if (infoPrev && infoPrev.isConnected) infoPrev.focus();
+  infoPrev = null;
+}
+trapTab(infoEl);
+$('btnInfo').onclick = openInfo;
+$('btnPanelInfo').onclick = () => { setPanel(false); openInfo(); };
+$('btnInfoX').onclick = closeInfo;
+infoEl.addEventListener('click', e => { if (e.target === infoEl) closeInfo(); });
 
 // drag and drop
 let dragDepth = 0;
@@ -275,17 +432,57 @@ window.addEventListener('drop', e => {
   e.preventDefault();
   dragDepth = 0;
   $('drop').classList.remove('on');
-  const f = e.dataTransfer.files[0];
-  const item = e.dataTransfer.items && e.dataTransfer.items[0];
-  const fallback = () => { if (f) actions.openFile(f); };
-  if (!item || !item.getAsFileSystemHandle) return fallback();
-  item.getAsFileSystemHandle()
-    .then(h => {
-      if (!h || h.kind !== 'file') return fallback();
-      h.getFile().then(f => actions.openFile(f, h)).catch(err => toast(err.message));
-    })
-    .catch(fallback);
+  const dt = e.dataTransfer;
+  const files = [...dt.files];
+  const items = [...(dt.items || [])].filter(it => it.kind === 'file');
+  // items go stale once the event returns, so every lookup starts here
+  if (items.length && items[0].getAsFileSystemHandle) {
+    Promise.all(items.map(it => it.getAsFileSystemHandle().catch(() => null)))
+      .then(hs => dropHandles(hs, files))
+      .catch(err => toast(err.message));
+    return;
+  }
+  const entries = items.map(it => it.webkitGetAsEntry ? it.webkitGetAsEntry() : null);
+  if (entries.some(en => en && en.isDirectory)) {
+    collectEntries(entries).then(actions.openQueue).catch(err => toast(err.message));
+    return;
+  }
+  dropFiles(files);
 });
+const looseFile = (f, path) => ({ name: f.name, path: path || f.name, loose: true, getFile: async () => f });
+const isComic = n => ARCHIVE_EXT.test(n);
+function dropFiles(files) {
+  actions.openQueue(files.filter(f => isComic(f.name)).map(f => looseFile(f)));
+}
+// real handles keep recents and the folder queue working across restarts
+async function dropHandles(hs, files) {
+  if (!hs.length || hs.some(h => !h)) return dropFiles(files);
+  if (hs.length === 1 && hs[0].kind === 'directory') return actions.openDir(hs[0]);
+  const list = [];
+  for (const h of hs) {
+    if (h.kind === 'file') { if (isComic(h.name)) list.push(h); continue; }
+    for await (const c of h.values()) if (c.kind === 'file' && isComic(c.name)) list.push(c);
+  }
+  actions.openQueue(list);
+}
+async function collectEntries(entries) {
+  const out = [];
+  const walk = async (en, depth) => {
+    if (!en) return;
+    if (en.isFile) {
+      if (isComic(en.name)) out.push(looseFile(await new Promise((res, rej) => en.file(res, rej)), en.fullPath));
+    } else if (en.isDirectory && depth < 3) {
+      const rd = en.createReader();
+      for (;;) {
+        const batch = await new Promise((res, rej) => rd.readEntries(res, rej));
+        if (!batch.length) break;
+        for (const c of batch) await walk(c, depth + 1);
+      }
+    }
+  };
+  for (const en of entries) await walk(en, 0);
+  return out;
+}
 
 // hud auto-hide
 const hudtop = $('hudtop'), hudbot = $('hudbot');
@@ -344,11 +541,9 @@ window.addEventListener('pointermove', e => {
   barsEval();
 }, { passive: true });
 window.addEventListener('pointerdown', unidle, { passive: true });
-// scrolling extends a visible cursor's timer but never resurrects a hidden one,
-// so trackpad/momentum scroll doesn't keep flashing the cursor back in
-window.addEventListener('wheel', () => {
-  if (!document.body.classList.contains('idle')) unidle();
-}, { passive: true });
+// wheel wakes the cursor but does not flash the bars, so trackpad/momentum
+// scroll does not keep retriggering a reveal
+window.addEventListener('wheel', unidle, { passive: true });
 window.addEventListener('pointerleave', () => { lastY = -1; barsEval(); });
 const NAV_KEYS = new Set(['ArrowLeft', 'ArrowRight', 'ArrowUp', 'ArrowDown',
   'PageUp', 'PageDown', ' ', 'Home', 'End']);
@@ -359,7 +554,7 @@ window.addEventListener('keydown', e => {
 // pointer clicks shouldn't trap keyboard focus; detail 0 means keyboard activation
 window.addEventListener('click', e => {
   if (e.detail === 0 || !e.target.closest) return;
-  const el = e.target.closest('button, a, select, input');
+  const el = e.target.closest('button, a, select, input, summary');
   if (!el) return;
   const texty = el.tagName === 'INPUT' &&
     !/^(range|button|checkbox|radio|submit|file|color)$/.test(el.type);
@@ -376,16 +571,29 @@ window.addEventListener('keydown', e => {
   if (e.metaKey || e.ctrlKey || e.altKey) return;
   const k = e.key;
   // a focused control keeps its own activation; space must not also turn the page
-  if (k === ' ' && (tag === 'BUTTON' || tag === 'A')) return;
+  if (k === ' ' && (tag === 'BUTTON' || tag === 'A' || tag === 'SUMMARY')) return;
   if (NAV_KEYS.has(k)) e.preventDefault();   // in flow layout the column would scroll twice
+  // a held key should not machine-gun page turns; flow's arrows scroll on their own raf
+  if (e.repeat && S.layout !== 'flow' && NAV_KEYS.has(k)) return;
+  // while the loupe is up only l (toggle off) and Escape (close) do anything
+  if ($('loupe').classList.contains('on') && k !== 'l' && k !== 'Escape') return;
   if (k === 'ArrowLeft') S.dir === 'rtl' ? next() : prev();
   else if (k === 'ArrowRight') S.dir === 'rtl' ? prev() : next();
   else if (k === 'ArrowUp') S.layout === 'flow' ? flowKeyScroll(-1) : prev();
   else if (k === 'ArrowDown') S.layout === 'flow' ? flowKeyScroll(1) : next();
   else if (k === 'PageUp') prev();
   else if (k === 'PageDown' || k === ' ') next();
-  else if (k === 'Home') S.layout === 'flow' ? scrollToPage(0) : show(0);
-  else if (k === 'End') S.layout === 'flow' ? scrollToPage(pages.length - 1) : show(pages.length - 1);
+  else if (k === 'Home') jump(0);
+  else if (k === 'End') jump(pages.length - 1);
+  else if (k === 'Backspace') { if (pages.length) { e.preventDefault(); histBack(); } }
+  else if (k === '[' || k === ']') {
+    if (pages.length && !openSibling(k === ']' ? 1 : -1))
+      toast(k === ']' ? 'No next book in this folder.' : 'No previous book in this folder.', 1600);
+  }
+  else if (k === 'i') infoEl.classList.contains('on') ? closeInfo() : openInfo();
+  else if (k === 'e') savePages();
+  else if (k === 'l') { if (pages.length) loupeToggle(); }
+  else if (k === 'L') { if (pages.length) actions.closeFile(); }
   else if (k === 'v') $('btnFit').onclick();
   else if (k === 'r') rotateBy(90);
   else if (k === 'R') rotateBy(-90);
@@ -396,7 +604,7 @@ window.addEventListener('keydown', e => {
   else if (k === 'o') actions.pickFile();
   else if (k === 'O') actions.pickFolder();
   else if (k === '?' || k === 'h') $('help').classList.contains('on') ? closeHelp() : openHelp();
-  else if (k === 'Escape') { closeHelp(); closeGrid(); setPanel(false); actions.presetMenu(false); }
+  else if (k === 'Escape') { closeHelp(); closeInfo(); closeGrid(); setPanel(false); actions.presetMenu(false); loupeOff(); }
   else if (k === '+' || k === '=') {
     if (S.layout === 'flow') flowZoom(-140);
     else zoomAt(viewport.clientWidth / 2, viewport.clientHeight / 2, 1.25);
@@ -406,7 +614,7 @@ window.addEventListener('keydown', e => {
     else zoomAt(viewport.clientWidth / 2, viewport.clientHeight / 2, 0.8);
   }
   else if (k === '0') {
-    if (S.layout === 'flow') { V.zoom = 1; rebuildFlow(); }
+    if (S.layout === 'flow') flowZoomAt(1);
     else resetZoom();
   }
   else if (k === 'g') gotoPage();
@@ -425,6 +633,7 @@ new ResizeObserver(() => {
   if (!pages.length) return;
   if (S.layout === 'flow') { scheduleFlowWidths(); return; }
   applyTransform();
+  settleDecode();
 }).observe(viewport);
 
 // panel sits below the top bar even when the bar wraps to two rows

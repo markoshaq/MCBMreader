@@ -1,7 +1,7 @@
 // view.js - page navigation, bookmarks, slideshow, page rendering
 import { actions } from './actions.js';
-import { fileKey, nextFileHandle, pages, recentHandle, savePos } from './book.js';
-import { ensureAllDims, ensureDims, fillCanvas, preloadAround, rotatedDims } from './decode.js';
+import { bookFile, fileKey, nextFileHandle, pages, savePos } from './book.js';
+import { ensureAllDims, ensureCrop, ensureDims, fillCanvas, preloadAround, renderPage, rotatedDims } from './decode.js';
 import { ask } from './dialog.js';
 import { bookFlip } from './flip.js';
 import { scrollToPage } from './flow.js';
@@ -12,9 +12,74 @@ import { V, bmarks, bumpShowGen, showGen } from './state.js';
 import { drawTicks, thumbFor } from './thumbs.js';
 import { $, X_ICON, btnBmk, ls, pglabel, stage, toast, viewport } from './util.js';
 
-actions.show = show;
+actions.show = show; actions.jump = jump;
 
-let slideT = 0;
+// ---------- back stack: big jumps can be undone, page turns are not recorded ----------
+
+const hist = [];
+const btnBack = $('btnBack');
+function syncBack() {
+  btnBack.hidden = !hist.length;
+  if (hist.length) btnBack.title = `Back to page ${hist[hist.length - 1] + 1} (Backspace)`;
+}
+const stepDist = (a, b) => spreadMode() && pairs ? Math.abs(pairOf[a] - pairOf[b]) : Math.abs(a - b);
+export function pushHist(from = V.idx, to = null) {
+  if (!pages.length || (to != null && stepDist(from, to) <= 1)) return;
+  if (hist[hist.length - 1] === from) return;
+  hist.push(from);
+  if (hist.length > 20) hist.shift();
+  syncBack();
+}
+actions.pushHist = pushHist;
+export function jump(p) {
+  if (slideT) applySlideshow();   // a manual jump restarts the countdown
+  p = Math.max(0, Math.min(pages.length - 1, p));
+  pushHist(V.idx, p);
+  S.layout === 'flow' ? scrollToPage(p) : show(p);
+}
+export function histBack() {
+  if (!hist.length || !pages.length) return;
+  if (slideT) applySlideshow();
+  const p = Math.min(hist.pop(), pages.length - 1);
+  syncBack();
+  S.layout === 'flow' ? scrollToPage(p) : show(p);
+}
+btnBack.onclick = histBack;
+function clearHist() { hist.length = 0; syncBack(); }
+
+// folder queue neighbours; backward auto-advance lands on the last page
+export function openSibling(step, toEnd = false) {
+  const h = nextFileHandle(step);
+  if (!h) return false;
+  toast(`Opening ${h.name}${toEnd ? ' (last page)' : ''}`, 2000);
+  actions.openHandle(h, toEnd);
+  return true;
+}
+
+// full-resolution copy of what is on screen, one file per page
+export async function savePages() {
+  if (!pages.length) return;
+  const idxs = spreadIdxs(V.idx);
+  const base = ((bookFile && bookFile.name) || 'page').replace(/\.[^.]+$/, '');
+  const pad = String(pages.length).length;
+  try {
+    for (const i of idxs) {
+      await ensureDims(i);
+      const cv = await renderPage(i, rotatedDims(i).w, false);
+      const b = await new Promise(r => cv.toBlob(r, 'image/png'));
+      if (!b) throw new Error('Could not encode the page');
+      const a = document.createElement('a');
+      a.href = URL.createObjectURL(b);
+      a.download = `${base}-p${String(i + 1).padStart(pad, '0')}.png`;
+      document.body.appendChild(a); a.click(); a.remove();
+      setTimeout(() => URL.revokeObjectURL(a.href), 4000);
+    }
+    const lo = Math.min(...idxs) + 1, hi = Math.max(...idxs) + 1;
+    toast(lo === hi ? `Saved page ${lo}.` : `Saved pages ${lo}-${hi}.`, 1600);
+  } catch (e) { toast(e.message || 'Could not save the page'); }
+}
+
+let slideT = 0, shownIdxs = null;
 export function applySlideshow() {
   clearInterval(slideT); slideT = 0;
   const secs = +S.slideshow;
@@ -37,8 +102,7 @@ export async function gotoPage() {
     value: String(Math.min(...spreadIdxs(V.idx)) + 1), type: 'tel', ok: 'Go',
   });
   if (n == null) return;
-  const p = Math.max(1, Math.min(pages.length, parseInt(n, 10) || 1)) - 1;
-  S.layout === 'flow' ? scrollToPage(p) : show(p);
+  jump(Math.max(1, Math.min(pages.length, parseInt(n, 10) || 1)) - 1);
 }
 pglabel.onclick = gotoPage;
 
@@ -54,7 +118,7 @@ export function toggleBookmark() {
     bmarks.splice(i, 1);
     toast(`Removed bookmark on page ${p + 1}.`, 1200);
   }
-  if (recentHandle) ls.set('mreader.bmk.' + fileKey, JSON.stringify(bmarks));
+  if (fileKey) ls.set('mreader.bmk.' + fileKey, JSON.stringify(bmarks));
   renderBookmarks();
   drawTicks();
   syncBmk();
@@ -85,14 +149,14 @@ export function renderBookmarks() {
       t.getContext('2d').drawImage(cv, (40 - w) / 2, (54 - h) / 2, w, h);
     }).catch(() => {});
     b.append(t, 'Page ' + (p + 1));
-    b.onclick = () => { actions.setPanel(false); S.layout === 'flow' ? scrollToPage(p) : show(p); };
+    b.onclick = () => { actions.setPanel(false); jump(p); };
     const x = document.createElement('button');
     x.className = 'bmx icon';
     x.setAttribute('aria-label', `Remove bookmark on page ${p + 1}`);
     x.innerHTML = X_ICON;
     x.onclick = () => {
       bmarks.splice(bmarks.indexOf(p), 1);
-      if (recentHandle) ls.set('mreader.bmk.' + fileKey, JSON.stringify(bmarks));
+      if (fileKey) ls.set('mreader.bmk.' + fileKey, JSON.stringify(bmarks));
       renderBookmarks();
       drawTicks();
       syncBmk();
@@ -105,7 +169,11 @@ export function renderBookmarks() {
 export async function show(idx, dir = 0) {
   if (!pages.length) return;
   const gen = bumpShowGen();
-  const oldIdxs = spreadIdxs(V.idx);
+  // the spread really on stage: pairs may have been rebuilt (rotate,
+  // direction, cover) since it was rendered, so re-deriving is wrong
+  const oldIdxs = shownIdxs || spreadIdxs(V.idx);
+  // where the old spread sits on screen, before V moves to the new one
+  const from = stage.firstChild ? { s: scale(), tx: V.tx, ty: V.ty } : null;
 
   // remember where the view is anchored, in content fractions, for keep-zoom
   let anchor = null;
@@ -127,7 +195,8 @@ export async function show(idx, dir = 0) {
     if (gen !== showGen) return;
   }
   const idxs = spreadIdxs(V.idx);
-  try { await Promise.all(idxs.map(ensureDims)); } catch { }
+  // trimmed frames must be known before the placeholders get their size
+  try { await Promise.all(idxs.map(i => ensureDims(i).then(() => S.crop === 'on' && ensureCrop(i)))); } catch { }
   if (gen !== showGen) return;
 
   const had = !!stage.firstChild;
@@ -192,7 +261,9 @@ export async function show(idx, dir = 0) {
     V.tx = viewport.clientWidth / 2 - anchor.fx * w * s;
     V.ty = viewport.clientHeight / 2 - anchor.fy * h * s;
   } else {
-    V.zoom = 1;
+    // the first show after an open keeps the zoom openFile restored;
+    // every later spread lands reset to fit
+    if (shownIdxs) V.zoom = 1;
     const s = scale();
     V.tx = (viewport.clientWidth - spreadDims().w * s) / 2;
     V.ty = (viewport.clientHeight - spreadDims().h * s) / 2;
@@ -200,7 +271,7 @@ export async function show(idx, dir = 0) {
 
   const doFlip = bookMode && dir && had && S.anim === 'on' && !reducedMotion();
   if (doFlip) {
-    try { await bookFlip(oldIdxs, idxs, dir, gen); } catch { }
+    try { await bookFlip(oldIdxs, idxs, dir, gen, from); } catch { }
     if (gen !== showGen) return;
   }
   stage.replaceChildren(div);
@@ -218,6 +289,9 @@ export async function show(idx, dir = 0) {
       div.style.opacity = '';
     }));
     progTo(idxs, ms);
+  } else if (dir && had) {
+    // the swap is instant but the bar still slides
+    progTo(idxs, animDur(180));
   }
 
   applyTransform();
@@ -228,20 +302,20 @@ export async function show(idx, dir = 0) {
     const i = +el.dataset.i;
     fillCanvas(el, i, neededDecodeW(i), gen);
   }
-  preloadAround(V.idx);
+  preloadAround(V.idx, neededDecodeW);
+  shownIdxs = idxs;
 }
 let flipBusy = false, flipPending = 0;
 function go(dIdx) {
   if (!pages.length) return;
+  if (slideT) applySlideshow();   // any turn, manual or timed, restarts the countdown
   if (S.layout === 'double' && flipBusy) { flipPending = dIdx; return; }
   if (S.layout === 'flow') {
     const t = V.idx + dIdx;
     if (dIdx > 0 && t > pages.length - 1) {
-      const nh = nextFileHandle(1);
-      if (nh) { actions.openHandle(nh); return; }
+      if (openSibling(1)) return;
     } else if (dIdx < 0 && t < 0) {
-      const ph = nextFileHandle(-1);
-      if (ph) { actions.openHandle(ph, true); return; }
+      if (openSibling(-1, true)) return;
     }
     scrollToPage(t);
     return;
@@ -250,15 +324,11 @@ function go(dIdx) {
   const prs = spreadMode() ? pairs : null;
   const g = prs ? pairOf[V.idx] : 0;
   if (dIdx > 0 && (prs ? g >= prs.length - 1 : Math.max(...idxs) >= pages.length - 1)) {
-    const nh = nextFileHandle(1);
-    if (nh) actions.openHandle(nh);
-    else edgeNudge(dIdx);
+    if (!openSibling(1)) edgeNudge(dIdx);
     return;
   }
   if (dIdx < 0 && (prs ? g <= 0 : Math.min(...idxs) <= 0)) {
-    const ph = nextFileHandle(-1);
-    if (ph) actions.openHandle(ph, true);
-    else edgeNudge(dIdx);
+    if (!openSibling(-1, true)) edgeNudge(dIdx);
     return;
   }
   const target = prs ? prs[g + dIdx][0] : V.idx + dIdx;
@@ -292,4 +362,4 @@ function edgeNudge(dir) {
 export function next() { go(1); }
 export function prev() { go(-1); }
 
-export function resetFlip() { flipBusy = false; flipPending = 0; }
+export function resetFlip() { flipBusy = false; flipPending = 0; shownIdxs = null; clearHist(); }
