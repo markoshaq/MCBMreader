@@ -169,6 +169,7 @@ export function renderBookmarks() {
 export async function show(idx, dir = 0) {
   if (!pages.length) return;
   const gen = bumpShowGen();
+  let provFrame = null;
   // the spread really on stage: pairs may have been rebuilt (rotate,
   // direction, cover) since it was rendered, so re-deriving is wrong
   const oldIdxs = shownIdxs || spreadIdxs(V.idx);
@@ -191,8 +192,12 @@ export async function show(idx, dir = 0) {
   // keep V.idx as the requested member page so toggling pairing (cover alone
   // on/off) anchors on the same page instead of walking backward each flip
   if (spreadMode() && !pairs) {
-    try { await ensureAllDims(); buildPairs(); } catch { }
+    // paint from the spread's own dims on a provisional frame instead of
+    // waiting for the full index; the background pass below corrects
+    // pairing and cell size once every page is measured
+    try { await ensureDims(V.idx); buildPairs(); } catch { }
     if (gen !== showGen) return;
+    provFrame = pairs.join('|') + bookCW + 'x' + bookH;
   }
   const idxs = spreadIdxs(V.idx);
   // trimmed frames must be known before the placeholders get their size
@@ -304,6 +309,18 @@ export async function show(idx, dir = 0) {
   }
   preloadAround(V.idx, neededDecodeW);
   shownIdxs = idxs;
+  if (provFrame !== null) {
+    // let the first paint settle, then index the rest and re-render once
+    // if the real dims changed the frame or the pairing
+    const want = provFrame;
+    setTimeout(() => {
+      ensureAllDims().then(() => {
+        if (!spreadMode() || !pairs) return;
+        buildPairs();
+        if (pairs.join('|') + bookCW + 'x' + bookH !== want && !flipBusy) show(V.idx);
+      }).catch(() => { });
+    }, 150);
+  }
 }
 let flipBusy = false, flipPending = 0;
 function go(dIdx) {

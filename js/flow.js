@@ -97,10 +97,20 @@ export function enterFlow() {
   flow.classList.add('on');
   applyFlowCol();
   const arc = archive;
-  ensureAllDims().then(() => {
-    if (S.layout !== 'flow' || archive !== arc) return;
-    buildFlow(() => scrollToPage(V.idx, true));
-  });
+  // build on provisional heights right away; once the full index lands,
+  // correct the holder sizes and snap back to the target page unless the
+  // reader has scrolled somewhere else in the meantime
+  const target = V.idx;
+  let top0 = 0;
+  buildFlow(() => { scrollToPage(target, true); top0 = flow.scrollTop; });
+  // 400ms: let the first viewport decodes finish before the index competes
+  setTimeout(() => {
+    ensureAllDims().then(() => {
+      if (S.layout !== 'flow' || archive !== arc) return;
+      if (Math.abs(flow.scrollTop - top0) < 4) scrollToPage(target, true);
+      scheduleFlowWidths();
+    }).catch(() => { });
+  }, 400);
 }
 
 export function exitFlow() {

@@ -7,7 +7,6 @@ import { resetCanvases } from './decode.js';
 import { applyFlowCol, applyFlowSb, enterFlow, exitFlow, flowKeyScroll, flowKeyStop, flowZoom, flowZoomAt, rebuildFlow, scheduleFlowWidths, scrollToPage } from './flow.js';
 import { idb } from './idb.js';
 import { applyTransform, resetPairs, spreadMode } from './layout.js';
-import { scanFolder } from './library.js';
 import { forgetRecent, isBookRec, renderRecents } from './recents.js';
 import { S, applyBg, applyContrast, applyDim, applyProg, applySat, saveSettings } from './settings.js';
 import { V } from './state.js';
@@ -76,13 +75,9 @@ $('btnHeroOpen').onclick = () => actions.pickFile();
 $('btnFolder').onclick = () => actions.pickFolder();
 $('btnWelcomeFolder').onclick = () => actions.pickFolder();
 $('btnLibrary').onclick = () => { setPanel(false); actions.closeFile(); };
-$('btnScan').onclick = () => { setPanel(false); scanFolder(); };
-$('btnHomeScan').onclick = () => scanFolder();
 if (!('showDirectoryPicker' in window)) {
   $('btnFolder').style.display = 'none';
   $('btnWelcomeFolder').style.display = 'none';
-  $('btnScan').style.display = 'none';
-  $('btnHomeScan').style.display = 'none';
 }
 const themeBtn = $('btnTheme');
 const syncThemeBtn = () => themeBtn.setAttribute('aria-pressed', document.documentElement.dataset.theme === 'light' ? 'true' : 'false');
@@ -96,8 +91,8 @@ function setTheme(t) {
 }
 themeBtn.onclick = () =>
   setTheme(document.documentElement.dataset.theme === 'light' ? 'dark' : 'light');
-// home customization popover: accent swatches and cover size
-const customEl = $('custom'), accSw = $('accswatches'), sizeSeg = $('sizeseg');
+// accent swatches live in the panel's Display group
+const accSw = $('accswatches');
 const ACCENTS = [
   ['', 'Default'], ['#a78bfa', 'Violet'], ['#34d399', 'Green'], ['#fb923c', 'Orange'],
   ['#f472b6', 'Pink'], ['#ef4444', 'Red'], ['#22d3ee', 'Cyan'], ['#eab308', 'Gold'],
@@ -122,25 +117,6 @@ for (const [a, label] of ACCENTS) {
   };
   accSw.appendChild(b);
 }
-const applySize = () => {
-  const z = ls.get('mreader.libsize', 'm');
-  $('welcome').dataset.libsize = z;
-  for (const b of sizeSeg.children) b.classList.toggle('on', b.dataset.z === z);
-};
-sizeSeg.onclick = e => {
-  const b = e.target.closest('button[data-z]');
-  if (b) { ls.set('mreader.libsize', b.dataset.z); applySize(); }
-};
-applySize();
-$('btnCustom').onclick = e => {
-  e.stopPropagation();
-  customEl.hidden = !customEl.hidden;
-  e.currentTarget.setAttribute('aria-expanded', String(!customEl.hidden));
-};
-document.addEventListener('pointerdown', e => {
-  if (!customEl.hidden && !customEl.contains(e.target) && !e.target.closest('#btnCustom'))
-    customEl.hidden = true;
-});
 // beforeinstallprompt only fires in Chromium; the button stays hidden
 // elsewhere and whenever the app is already installed
 const btnInstall = $('btnInstall');

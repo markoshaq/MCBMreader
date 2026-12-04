@@ -1,10 +1,10 @@
-const CACHE = 'mreader-v2', SHARE = 'mreader-share';
+const CACHE = 'mreader-v4', SHARE = 'mreader-share';
 const SHELL = [
   './', 'index.html', 'style.css', 'manifest.webmanifest',
   'icon-192.png', 'icon-512.png', 'icon-maskable.png',
   ...['actions', 'app', 'archive', 'book', 'decode', 'dialog', 'files', 'flip',
-    'flow', 'hud', 'idb', 'layout', 'library', 'presets', 'recents', 'settings',
-    'state', 'thumbs', 'ui', 'util', 'view', 'zoom'].map(n => `js/${n}.js`),
+    'flow', 'hud', 'idb', 'layout', 'presets', 'recents', 'settings',
+    'state', 'thumbs', 'ui', 'util', 'view', 'zoom', 'zipcore', 'zipworker'].map(n => `js/${n}.js`),
 ];
 
 self.addEventListener('install', e => {

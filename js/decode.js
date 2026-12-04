@@ -161,8 +161,12 @@ export async function ensureDims(i) {
   let d;
   if (arc.pageDims) d = await arc.pageDims(i);
   else {
-    let blob = arc.head ? await arc.head(i) : await arc.getBlob(i);
+    let blob = arc.head ? await arc.head(i, 65536) : await arc.getBlob(i);
     d = await imageSize(blob);
+    if (!d && arc.head) {
+      // a 64KB slice can miss odd headers; retry with the full head window
+      d = await imageSize(await arc.head(i, 262144));
+    }
     if (!d) {
       // imageSize cannot parse every format (avif, tiff) and a head slice
       // can be truncated mid-image; the bitmap fallback needs the full blob
@@ -369,14 +373,19 @@ export async function ensureAllDims() {
   clearTimeout(idxShowT);
   idxShowT = setTimeout(() => { if (run === idxRuns && archive === arc) { paint(); idxBadge.classList.add('on'); } }, 300);
   try {
-    for (let i = 0; i < n; i += 16) {
-      if (archive !== arc) return;
-      await Promise.all(
-        Array.from({ length: Math.min(16, n - i) }, (_, k) =>
-          ensureDims(i + k).then(() => trim && ensureCrop(i + k)).catch(() => {})
-            .then(() => { done++; })));
-      paint();
-    }
+    // a worker pool with a yield between pages: the head inflates run on
+    // the main thread, so without the gap they starve page decodes
+    let next = 0;
+    const workers = Array.from({ length: Math.min(16, n) }, async () => {
+      while (next < n) {
+        if (archive !== arc) return;
+        const i = next++;
+        await ensureDims(i).then(() => trim && ensureCrop(i)).catch(() => {})
+          .then(() => { done++; paint(); });
+        await new Promise(r => setTimeout(r, 0));
+      }
+    });
+    await Promise.all(workers);
     await flushDims();
     if (trim) await flushCrops();
   } finally {

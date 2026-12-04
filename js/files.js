@@ -1,11 +1,10 @@
 // files.js - book open/close lifecycle, folder queues, cover thumbs
 import { actions } from './actions.js';
-import { openArchive } from './archive.js';
+import { ARCHIVE_EXT, openArchive } from './archive.js';
 import { archive, clearBook, clearRecentHandle, comicTitle, fileKey, pages, setBook, setDirPos, setDirQueue, setLastThumb, setRecent, writeRecent } from './book.js';
 import { decodeAt, drawRotated, resetDecode } from './decode.js';
 import { enterFlow, exitFlow, resetFlow } from './flow.js';
 import { resetPairs } from './layout.js';
-import { collectArchives, loadCovers, shelveEntries } from './library.js';
 import { rememberRecent, renderRecents } from './recents.js';
 import { S } from './settings.js';
 import { V, bumpShowGen, setBmarks } from './state.js';
@@ -16,6 +15,21 @@ import { applySlideshow, renderBookmarks, resetFlip, show } from './view.js';
 import { syncBmk } from './hud.js';
 import { idb } from './idb.js';
 import { loupeOff } from './zoom.js';
+
+// archive handles in a directory tree, name-sorted, capped so a huge
+// folder does not freeze the tab
+export async function collectArchives(dir, depth = 3, cap = 4000) {
+  const found = [];
+  const walk = async (d, lvl) => {
+    for await (const h of d.values()) {
+      if (found.length >= cap) return;
+      if (h.kind === 'file') { if (ARCHIVE_EXT.test(h.name)) found.push(h); }
+      else if (h.kind === 'directory' && lvl < depth) await walk(h, lvl + 1);
+    }
+  };
+  await walk(dir, 0);
+  return found.sort((a, b) => natcmp(a.name, b.name));
+}
 
 actions.openFile = openFile; actions.openHandle = openHandle; actions.openDir = openDir;
 actions.openQueue = openQueue;
@@ -113,9 +127,17 @@ export async function openFile(file, h = null, opts = {}) {
     rememberRecent();
     prefetchThumbs();
     wake();
+    firstRunHint();
   } catch (e) {
     toast(e.message || 'Failed to open file');
   }
+}
+
+function firstRunHint() {
+  if (!matchMedia('(pointer: coarse)').matches) return;
+  if (ls.get('mreader.touchhint', '')) return;
+  ls.set('mreader.touchhint', '1');
+  toast('Tap the edges to turn pages. Press and hold for the magnifier.', 6000);
 }
 
 export function closeFile() {
@@ -190,8 +212,6 @@ export async function openDir(dir) {
   if (!list.length) return toast('No comic archives in that folder');
   const q = setDirQueue(list);
   try { await idb.put('dirqueue', { dir, ts: Date.now() }); } catch { }
-  // everything in the folder goes on the shelf; the open happens first
-  shelveEntries(q).then(loadCovers).catch(() => { });
   openHandle(q[0]);
 }
 // a batch of dropped files: handles or loose { name, getFile } entries, opened in name order
@@ -200,7 +220,6 @@ export function openQueue(list) {
   if (list.length === 1) return openHandle(list[0]);
   const q = setDirQueue([...list].sort((a, b) => natcmp(a.path || a.name, b.path || b.name)));
   toast(`${q.length} books queued`, 2000);
-  shelveEntries(q).then(loadCovers).catch(() => { });
   openHandle(q[0]);
 }
 

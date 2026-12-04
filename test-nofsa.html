@@ -9,6 +9,7 @@
 <link rel="icon" type="image/png" href="icon-192.png">
 <meta name="theme-color" content="#000000">
 <script>try{var t=localStorage.getItem('mreader.theme'),c={};try{c=JSON.parse(localStorage.getItem('mreader.cfg')||'{}')}catch{}if(t!=='light'&&t!=='dark')t=c.bg==='white'?'light':'dark';document.documentElement.dataset.theme=t;var a=null;try{a=JSON.parse(localStorage.getItem('mreader.acc')||'null')}catch{}if(a&&a.a){var r=document.documentElement.style;r.setProperty('--acc',a.a);r.setProperty('--onacc',a.o||'#101014')}}catch{}</script>
+<script>try{for(const k of ["showOpenFilePicker","showSaveFilePicker","showDirectoryPicker"]){delete window[k];delete Window.prototype[k]}}catch{}</script>
 <link rel="stylesheet" href="style.css">
 </head>
 <body class="nofile">
@@ -160,6 +161,8 @@
     <button data-v="dark">Dark</button>
     <button data-v="light">Light</button>
   </div>
+  <h2>Accent</h2>
+  <div class="swatches" id="accswatches"></div>
   <h2>Background</h2>
   <div class="seg" data-set="bg">
     <button data-v="black">Black</button>
@@ -185,11 +188,10 @@
     <button id="btnNextBook" hidden>Next Book</button>
   </div>
   </details>
-  <details class="grp" data-grp="library">
-  <summary>Library</summary>
+  <details class="grp" data-grp="more">
+  <summary>More</summary>
   <div class="acts">
-    <button id="btnLibrary">Back to Library</button>
-    <button id="btnScan">Scan Folder</button>
+    <button id="btnLibrary">Close Book</button>
   </div>
   <div class="sech"><h2>Presets</h2><button id="btnPresetSave">Save</button></div>
   <div id="presetlist"></div>
@@ -226,7 +228,7 @@
       <tr><td>b</td><td>Bookmark page</td></tr>
       <tr><td>[ ]</td><td>Previous / next book in folder</td></tr>
       <tr><td>l / long press</td><td>Magnifier</td></tr>
-      <tr><td>L</td><td>Library</td></tr>
+      <tr><td>L</td><td>Close book</td></tr>
       <tr><td>i</td><td>Book info</td></tr>
       <tr><td>e</td><td>Save page as PNG</td></tr>
       <tr><td>o / O</td><td>Open file / folder</td></tr>
@@ -266,17 +268,6 @@
 <div id="welcome">
   <div class="topright">
     <button id="btnInstall" style="display:none"><svg aria-hidden="true" viewBox="0 0 24 24"><path d="M21 15v4a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-4"/><polyline points="7 10 12 15 17 10"/><line x1="12" y1="15" x2="12" y2="3"/></svg><span class="lbl">Install App</span></button>
-    <button id="btnCustom" class="icon" title="Customize home" aria-label="Customize home">
-      <svg aria-hidden="true" viewBox="0 0 24 24"><line x1="4" y1="21" x2="4" y2="14"/><line x1="4" y1="10" x2="4" y2="3"/><line x1="12" y1="21" x2="12" y2="12"/><line x1="12" y1="8" x2="12" y2="3"/><line x1="20" y1="21" x2="20" y2="16"/><line x1="20" y1="12" x2="20" y2="3"/><line x1="1" y1="14" x2="7" y2="14"/><line x1="9" y1="8" x2="15" y2="8"/><line x1="17" y1="16" x2="23" y2="16"/></svg>
-    </button>
-    <div class="custom" id="custom" hidden>
-      <div class="clabel">Accent</div>
-      <div class="swatches" id="accswatches"></div>
-      <div class="clabel">Cover size</div>
-      <div class="chips" id="sizeseg">
-        <button data-z="s">S</button><button data-z="m">M</button><button data-z="l">L</button>
-      </div>
-    </div>
     <button id="btnTheme" class="themebtn icon" title="Toggle dark / light mode" aria-label="Toggle dark / light mode" aria-pressed="false">
       <svg class="ic-moon" aria-hidden="true" viewBox="0 0 24 24"><path d="M21 12.79A9 9 0 1 1 11.21 3 7 7 0 0 0 21 12.79z"/></svg>
       <svg class="ic-sun" aria-hidden="true" viewBox="0 0 24 24"><circle cx="12" cy="12" r="5"/><line x1="12" y1="1" x2="12" y2="3"/><line x1="12" y1="21" x2="12" y2="23"/><line x1="4.22" y1="4.22" x2="5.64" y2="5.64"/><line x1="18.36" y1="18.36" x2="19.78" y2="19.78"/><line x1="1" y1="12" x2="3" y2="12"/><line x1="21" y1="12" x2="23" y2="12"/><line x1="4.22" y1="19.78" x2="5.64" y2="18.36"/><line x1="18.36" y1="5.64" x2="19.78" y2="4.22"/></svg>
@@ -294,29 +285,6 @@
   </div>
   <div class="homewrap">
     <div id="recents"><h2>Continue reading</h2><div class="lib"></div></div>
-    <div id="homelib">
-      <div class="libh">
-        <h2>Library</h2>
-        <div class="libtools">
-          <div class="chips" id="libsortseg" role="group" aria-label="Sort library">
-            <button data-s="title">Title</button>
-            <button data-s="recent">Last read</button>
-            <button data-s="added">Newest</button>
-            <button data-s="progress">Progress</button>
-          </div>
-          <div class="chips" id="libgrpseg" role="group" aria-label="Group library">
-            <button data-g="series" aria-pressed="false">Series</button>
-          </div>
-          <div class="chips icons" id="libviewseg" role="group" aria-label="Library view">
-            <button data-v="grid" aria-label="Cover view" title="Cover view"></button>
-            <button data-v="list" aria-label="List view" title="List view"></button>
-          </div>
-          <button id="btnHomeScan">Scan Folder</button>
-        </div>
-      </div>
-      <div class="chips libfilters" id="libfilters"></div>
-      <div class="libgrid"></div>
-    </div>
   </div>
   <div id="welfoot">
     <div class="upsell">
@@ -324,7 +292,7 @@
       <a href="https://github.com/markoshaq/mangaupscale" target="_blank" rel="noopener">my upscaling project</a>,
       and come back for an even better experience.
     </div>
-    <p class="wel-foot"><a href="https://github.com/markoshaq/MCBMR" target="_blank" rel="noopener">MCBMR on GitHub</a></p>
+    <p class="wel-foot"><a href="https://github.com/markoshaq/MCBMreader" target="_blank" rel="noopener">MCBMreader on GitHub</a></p>
   </div>
 </div>
 

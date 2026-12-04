@@ -160,6 +160,8 @@
     <button data-v="dark">Dark</button>
     <button data-v="light">Light</button>
   </div>
+  <h2>Accent</h2>
+  <div class="swatches" id="accswatches"></div>
   <h2>Background</h2>
   <div class="seg" data-set="bg">
     <button data-v="black">Black</button>
@@ -185,11 +187,10 @@
     <button id="btnNextBook" hidden>Next Book</button>
   </div>
   </details>
-  <details class="grp" data-grp="library">
-  <summary>Library</summary>
+  <details class="grp" data-grp="more">
+  <summary>More</summary>
   <div class="acts">
-    <button id="btnLibrary">Back to Library</button>
-    <button id="btnScan">Scan Folder</button>
+    <button id="btnLibrary">Close Book</button>
   </div>
   <div class="sech"><h2>Presets</h2><button id="btnPresetSave">Save</button></div>
   <div id="presetlist"></div>
@@ -226,7 +227,7 @@
       <tr><td>b</td><td>Bookmark page</td></tr>
       <tr><td>[ ]</td><td>Previous / next book in folder</td></tr>
       <tr><td>l / long press</td><td>Magnifier</td></tr>
-      <tr><td>L</td><td>Library</td></tr>
+      <tr><td>L</td><td>Close book</td></tr>
       <tr><td>i</td><td>Book info</td></tr>
       <tr><td>e</td><td>Save page as PNG</td></tr>
       <tr><td>o / O</td><td>Open file / folder</td></tr>
@@ -283,37 +284,6 @@
   </div>
   <div class="homewrap">
     <div id="recents"><h2>Continue reading</h2><div class="lib"></div></div>
-    <div id="homelib">
-      <div class="libh">
-        <h2>Library</h2>
-        <div class="libtools">
-          <button id="btnHomeScan">Scan Folder</button>
-          <div class="libcust">
-            <button id="btnCustom" class="icon" title="Customize library" aria-label="Customize library" aria-expanded="false">
-              <svg aria-hidden="true" viewBox="0 0 24 24"><line x1="4" y1="21" x2="4" y2="14"/><line x1="4" y1="10" x2="4" y2="3"/><line x1="12" y1="21" x2="12" y2="12"/><line x1="12" y1="8" x2="12" y2="3"/><line x1="20" y1="21" x2="20" y2="16"/><line x1="20" y1="12" x2="20" y2="3"/><line x1="1" y1="14" x2="7" y2="14"/><line x1="9" y1="8" x2="15" y2="8"/><line x1="17" y1="16" x2="23" y2="16"/></svg>
-            </button>
-            <div class="custom" id="custom" hidden>
-              <div class="clabel">Sort</div>
-              <div class="chips" id="libsortseg" role="group" aria-label="Sort library">
-                <button data-s="title">Title</button>
-                <button data-s="recent">Last read</button>
-              </div>
-              <div class="chips" id="libgrpseg" role="group" aria-label="Group library">
-                <button data-g="series" aria-pressed="false">Group by series</button>
-              </div>
-              <div class="clabel">Cover size</div>
-              <div class="chips" id="sizeseg">
-                <button data-z="s">S</button><button data-z="m">M</button><button data-z="l">L</button>
-              </div>
-              <div class="clabel">Accent</div>
-              <div class="swatches" id="accswatches"></div>
-            </div>
-          </div>
-        </div>
-      </div>
-      <div class="chips libfilters" id="libfilters"></div>
-      <div class="libgrid"></div>
-    </div>
   </div>
   <div id="welfoot">
     <div class="upsell">
@@ -321,7 +291,7 @@
       <a href="https://github.com/markoshaq/mangaupscale" target="_blank" rel="noopener">my upscaling project</a>,
       and come back for an even better experience.
     </div>
-    <p class="wel-foot"><a href="https://github.com/markoshaq/MCBMR" target="_blank" rel="noopener">MCBMR on GitHub</a></p>
+    <p class="wel-foot"><a href="https://github.com/markoshaq/MCBMreader" target="_blank" rel="noopener">MCBMreader on GitHub</a></p>
   </div>
 </div>
 

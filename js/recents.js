@@ -72,8 +72,8 @@ export async function openRecentItem(it) {
   } catch (e) { toast(e.message); }
 }
 
-// cover card shared by the continue-reading strip and the library shelf:
-// thumb if the book was opened, a spine-marked title placeholder otherwise
+// cover card for the continue-reading strip: thumb if the book was
+// opened, a spine-marked title placeholder otherwise
 export function bookCard(it) {
   const card = document.createElement('button');
   card.className = 'libcard';
@@ -108,7 +108,6 @@ export function bookCard(it) {
 }
 
 export async function renderRecents() {
-  if (actions.renderShelf) actions.renderShelf();
   const pr = $('panelrecents');
   pr.replaceChildren();
   let items = [];
@@ -118,6 +117,7 @@ export async function renderRecents() {
   const lib = $('recents').querySelector('.lib');
   lib.replaceChildren();
   $('recents').classList.toggle('on', items.length > 0);
+  $('welcome').classList.toggle('haslib', items.length > 0);
   if (!items.length) {
     pr.innerHTML = '<div class="hint">Files you open will show up here.</div>';
     return;
@@ -168,6 +168,38 @@ export async function renderRecents() {
     lib.appendChild(cell);
   }
 }
+
+
+// touch has no hover: a long press on a card reveals its actions, tapping
+// outside puts them away again. delegated so cells rendered later are covered
+let lpT = 0, lpCell = null, lpX = 0, lpY = 0, lpShown = false, lpSwallow = null;
+const lpStop = () => { clearTimeout(lpT); lpCell = null; lpShown = false; };
+document.addEventListener('pointerdown', e => {
+  lpSwallow = null;
+  if (e.pointerType !== 'touch') return;
+  lpStop();
+  const cell = e.target.closest && e.target.closest('.libcell');
+  if (!cell) {
+    for (const c of document.querySelectorAll('.libcell.bmxshow')) c.classList.remove('bmxshow');
+    return;
+  }
+  lpCell = cell; lpX = e.clientX; lpY = e.clientY;
+  lpT = setTimeout(() => { if (lpCell) { lpCell.classList.add('bmxshow'); lpShown = true; } }, 400);
+}, { passive: true });
+document.addEventListener('pointermove', e => {
+  if (lpCell && Math.hypot(e.clientX - lpX, e.clientY - lpY) > 10) lpStop();
+}, { passive: true });
+// lifting the finger after a reveal fires a click on the card, which would
+// open the book right under the actions. swallow that one click
+document.addEventListener('pointerup', () => {
+  if (lpCell && lpShown) lpSwallow = lpCell;
+  lpStop();
+});
+document.addEventListener('pointercancel', lpStop);
+document.addEventListener('click', e => {
+  const sw = lpSwallow; lpSwallow = null;
+  if (sw && sw.contains(e.target)) { e.preventDefault(); e.stopPropagation(); }
+}, true);
 
 // silent reopen of the newest recent at boot: only fires when the browser
 // still has a live grant for the handle, otherwise it is a no-op

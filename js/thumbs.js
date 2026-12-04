@@ -33,11 +33,13 @@ slider.addEventListener('pointerdown', e => {
   const from = V.idx;
   sliderSeek(e);
   const move = ev => sliderSeek(ev);
-  const up = () => {
+  const up = ev => {
     actions.pushHist(from, V.idx);
     removeEventListener('pointermove', move);
     removeEventListener('pointerup', up);
     removeEventListener('pointercancel', up);
+    // touch has no pointerleave: drop the preview on release
+    if (ev.pointerType === 'touch') { hideThumb(); hoverTick = -1; drawTicks(); }
     slider.blur();   // a focused slider swallows letter shortcuts and mis-steps RTL arrows
   };
   addEventListener('pointermove', move);

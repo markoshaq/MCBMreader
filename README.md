@@ -67,7 +67,7 @@ the folder at the repo root (or `docs/`) and enable Pages;
   open needs network once.
 - ZipCrypto-encrypted zips prompt for a password; AES-encrypted zips
   are not supported. ComicInfo.xml fills in real titles in the title
-  bar, recents, and library cards.
+  bar and recents.
 
 For sharper pages, run books through
 [mangaupscale](https://github.com/markoshaq/mangaupscale) first: it
