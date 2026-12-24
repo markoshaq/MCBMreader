@@ -1,15 +1,17 @@
 // app.js - boot
 import { pages, writeRecent } from './book.js';
 import { ask } from './dialog.js';
-import { openFile, pickFolder, restoreQueue } from './files.js';
+import { openFile, openQueue, pickFolder, restoreQueue } from './files.js';
 import { applyFlowCol, applyFlowSb } from './flow.js';
-import { getPresets, renderPresets, syncPresetBtn } from './presets.js';
+import { applyHomeBg, loadHomeImg } from './homebg.js';
+import { getPresets, syncPresetBtn } from './presets.js';
 import { pruneRecents, renderRecents, reopenLast } from './recents.js';
 import { S, applyBg, applyContrast, applyDim, applyProg, applySat, saveSettings } from './settings.js';
 import { V } from './state.js';
 import { rotateBy, setFit, setLayout, syncFxLabels, syncPanel, wake } from './ui.js';
-import { slider, toast } from './util.js';
+import { fileContentHash, slider, toast } from './util.js';
 import { gotoPage, next, prev, show, toggleBookmark } from './view.js';
+import { loupeHiResWidths } from './zoom.js';
 
 
 // ---------- boot ----------
@@ -23,6 +25,8 @@ applySat();
 applyFlowCol();
 applyFlowSb();
 applyProg();
+applyHomeBg();
+loadHomeImg();
 syncPanel();
 syncFxLabels();
 slider.disabled = true;
@@ -31,7 +35,6 @@ const srcParam = qs.get('src'), sharedParam = qs.has('shared');
 // ?page= is 1-based like the page label
 const startPage = (() => { const n = parseInt(qs.get('page') || qs.get('p'), 10); return n > 0 ? n - 1 : null; })();
 renderRecents();
-renderPresets();
 if (S.preset && !getPresets()[S.preset]) { S.preset = ''; saveSettings(); }
 syncPresetBtn();
 pruneRecents();
@@ -44,8 +47,10 @@ if ('serviceWorker' in navigator)
   navigator.serviceWorker.register('sw.js').catch(() => {});
 if ('launchQueue' in window)
   launchQueue.setConsumer(async p => {
-    const h = p.files && p.files[0];
-    if (h) openFile(await h.getFile(), h);
+    const hs = [...(p.files || [])];
+    if (!hs.length) return;
+    if (hs.length > 1) return openQueue(hs);
+    openFile(await hs[0].getFile(), hs[0]);
   });
 
 // ?src=url opens a remote archive directly (needs CORS on the host)
@@ -55,6 +60,19 @@ const confirmBig = async size => size <= 1.5e9 ||
     hint: `~${(size / 1e9).toFixed(1)} GB, loading may exhaust memory`,
     ok: 'Load',
   }) != null;
+async function remoteHash(text) {
+  try {
+    const digest = await crypto.subtle.digest('SHA-256', new TextEncoder().encode(text));
+    return [...new Uint8Array(digest)].map(b => b.toString(16).padStart(2, '0')).join('');
+  } catch {
+    let h = 2166136261;
+    for (const ch of text) {
+      h ^= ch.codePointAt(0);
+      h = Math.imul(h, 16777619);
+    }
+    return (h >>> 0).toString(16);
+  }
+}
 if (srcParam) {
   fetch(srcParam)
     .then(async r => {
@@ -65,10 +83,12 @@ if (srcParam) {
       if (len && !(await confirmBig(len))) return null;
       const b = await r.blob();
       if (!len && !(await confirmBig(b.size))) return null;
-      // the URL, not File.lastModified, identifies a remote book
+      // the URL, not File.lastModified, identifies a remote book. Hash it:
+      // signed URLs can carry tokens that should not persist in plain text
       const u = new URL(srcParam, location.href);
-      const tag = r.headers.get('etag') || r.headers.get('last-modified') || '';
-      return { b, fk: `remote:${u.pathname}:${b.size}${tag ? ':' + tag : ''}` };
+      const uh = await remoteHash(`${u.origin}${u.pathname}${u.search}`);
+      const ch = await fileContentHash(b);
+      return { b, fk: `remote:${uh}:${b.size}:${ch}` };
     })
     .then(async x => {
       if (!x) return toast('Remote file not loaded');
@@ -92,7 +112,7 @@ if (sharedParam) {
     let name = 'shared.cbz';
     try { name = decodeURIComponent(r.headers.get('x-name') || '') || name; } catch { }
     const b = await r.blob();
-    openFile(new File([b], name), null, { fk: `shared:${name}:${b.size}` });
+    openFile(new File([b], name), null, { fk: `shared:${name}:${b.size}:${await fileContentHash(b)}` });
   })().catch(e => toast(`Could not open the shared file: ${e.message}`));
 }
 
@@ -102,5 +122,5 @@ window.__reader = {
   S, V,
   get pages() { return pages; },
   show, next, prev, setLayout, setFit, rotateBy,
-  toggleBookmark, gotoPage, pickFolder, writeRecent,
+  toggleBookmark, gotoPage, pickFolder, writeRecent, loupeHiResWidths,
 };

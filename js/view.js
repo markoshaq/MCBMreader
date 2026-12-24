@@ -1,6 +1,6 @@
 // view.js - page navigation, bookmarks, slideshow, page rendering
 import { actions } from './actions.js';
-import { bookFile, fileKey, nextFileHandle, pages, savePos } from './book.js';
+import { archive, bookFile, fileKey, nextFileHandle, pages, savePos } from './book.js';
 import { ensureAllDims, ensureCrop, ensureDims, fillCanvas, preloadAround, renderPage, rotatedDims } from './decode.js';
 import { ask } from './dialog.js';
 import { bookFlip } from './flip.js';
@@ -10,7 +10,7 @@ import { pageLabel, progTo, syncBmk } from './hud.js';
 import { S, animDur, reducedMotion, saveSettings } from './settings.js';
 import { V, bmarks, bumpShowGen, showGen } from './state.js';
 import { drawTicks, thumbFor } from './thumbs.js';
-import { $, X_ICON, btnBmk, ls, pglabel, stage, toast, viewport } from './util.js';
+import { $, X_ICON, btnBmk, extOf, ls, pglabel, stage, toast, viewport } from './util.js';
 
 actions.show = show; actions.jump = jump;
 
@@ -56,26 +56,50 @@ export function openSibling(step, toEnd = false) {
   return true;
 }
 
+function downloadBlob(b, name) {
+  const a = document.createElement('a');
+  a.href = URL.createObjectURL(b);
+  a.download = name;
+  document.body.appendChild(a); a.click(); a.remove();
+  setTimeout(() => URL.revokeObjectURL(a.href), 4000);
+}
+const saveBase = () => ((bookFile && bookFile.name) || 'page').replace(/\.[^.]+$/, '');
+const savePad = () => String(pages.length).length;
 // full-resolution copy of what is on screen, one file per page
 export async function savePages() {
   if (!pages.length) return;
   const idxs = spreadIdxs(V.idx);
-  const base = ((bookFile && bookFile.name) || 'page').replace(/\.[^.]+$/, '');
-  const pad = String(pages.length).length;
+  const base = saveBase(), pad = savePad();
   try {
     for (const i of idxs) {
       await ensureDims(i);
       const cv = await renderPage(i, rotatedDims(i).w, false);
       const b = await new Promise(r => cv.toBlob(r, 'image/png'));
       if (!b) throw new Error('Could not encode the page');
-      const a = document.createElement('a');
-      a.href = URL.createObjectURL(b);
-      a.download = `${base}-p${String(i + 1).padStart(pad, '0')}.png`;
-      document.body.appendChild(a); a.click(); a.remove();
-      setTimeout(() => URL.revokeObjectURL(a.href), 4000);
+      downloadBlob(b, `${base}-p${String(i + 1).padStart(pad, '0')}.png`);
     }
     const lo = Math.min(...idxs) + 1, hi = Math.max(...idxs) + 1;
-    toast(lo === hi ? `Saved page ${lo}.` : `Saved pages ${lo}-${hi}.`, 1600);
+    toast(lo === hi ? `Saved page ${lo}` : `Saved pages ${lo}-${hi}`, 1600);
+  } catch (e) { toast(e.message || 'Could not save the page'); }
+}
+
+const ORIG_MIME = {
+  '.jpg': 'image/jpeg', '.jpeg': 'image/jpeg', '.png': 'image/png', '.webp': 'image/webp',
+  '.gif': 'image/gif', '.bmp': 'image/bmp', '.avif': 'image/avif', '.tif': 'image/tiff', '.tiff': 'image/tiff',
+};
+export async function saveOriginalPages() {
+  if (!pages.length || !archive || !archive.getBlob) return toast('No original page file to save');
+  const idxs = spreadIdxs(V.idx);
+  const base = saveBase(), pad = savePad();
+  try {
+    for (const i of idxs) {
+      const ext = extOf(pages[i]) || '.img';
+      const raw = await archive.getBlob(i);
+      const b = raw.type ? raw : new Blob([raw], { type: ORIG_MIME[ext] || 'application/octet-stream' });
+      downloadBlob(b, `${base}-p${String(i + 1).padStart(pad, '0')}${ext}`);
+    }
+    const lo = Math.min(...idxs) + 1, hi = Math.max(...idxs) + 1;
+    toast(lo === hi ? `Saved original page ${lo}` : `Saved original pages ${lo}-${hi}`, 1600);
   } catch (e) { toast(e.message || 'Could not save the page'); }
 }
 
@@ -113,10 +137,10 @@ export function toggleBookmark() {
   if (i < 0) {
     bmarks.push(p);
     bmarks.sort((a, b) => a - b);
-    toast(`Bookmarked page ${p + 1}.`, 1200);
+    toast(`Bookmarked page ${p + 1}`, 1200);
   } else {
     bmarks.splice(i, 1);
-    toast(`Removed bookmark on page ${p + 1}.`, 1200);
+    toast(`Removed bookmark on page ${p + 1}`, 1200);
   }
   if (fileKey) ls.set('mreader.bmk.' + fileKey, JSON.stringify(bmarks));
   renderBookmarks();
@@ -215,6 +239,8 @@ export async function show(idx, dir = 0) {
     const d = pdims(i);
     const cv = document.createElement('canvas');
     cv.className = 'page';
+    cv.setAttribute('role', 'img');
+    cv.setAttribute('aria-label', `Page ${i + 1}`);
     cv.style.width = d.w + 'px';
     cv.style.height = d.h + 'px';
     cv.dataset.i = i;
@@ -363,7 +389,7 @@ function go(dIdx) {
 // translate animates independently of transform, so this works mid-zoom too
 function edgeNudge(dir) {
   if (reducedMotion() || !stage.firstChild) {
-    toast(dir > 0 ? 'This is the last page.' : 'This is the first page.', 1200);
+    toast(dir > 0 ? 'This is the last page' : 'This is the first page', 1200);
     return;
   }
   const side = (dir > 0) !== (S.dir === 'rtl') ? -1 : 1;

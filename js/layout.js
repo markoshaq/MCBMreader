@@ -50,15 +50,15 @@ export function spreadIdxs(idx) {
 
 export const isWide = i => { const d = rotatedDims(i); return d.w > d.h; };
 
-// every leaf fills its cell: pages close to the cell aspect stretch the last
-// few percent to fit exactly, so the volume is one uniform object and turns
-// never resize; only real aspect mismatches keep their letterbox
+// pages keep their own aspect by default; optional uniform mode stretches
+// near-matches so the volume is one fixed object and turns never resize
 export const bookDims = i => {
   const d = rotatedDims(i);
   const cw = isWide(i) ? 2 * bookCW : bookCW;
   const s = Math.min(cw / d.w, bookH / d.h);
   const w = d.w * s, h = d.h * s;
-  if (Math.abs(w / h - cw / bookH) / (cw / bookH) < 0.08) return { w: cw, h: bookH };
+  if (S.stretch === 'on' && Math.abs(w / h - cw / bookH) / (cw / bookH) < 0.08)
+    return { w: cw, h: bookH };
   return { w, h };
 };
 

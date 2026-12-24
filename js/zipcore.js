@@ -93,19 +93,27 @@ export async function zipEntries(file) {
     const loc = eocd - 20;
     if (loc < 0 || dv.getUint32(loc, true) !== 0x07064b50)
       throw new Error('Bad zip64 locator');
+    if (dv.getUint32(loc + 4, true) || dv.getUint32(loc + 16, true) !== 1)
+      throw new Error('Multi-disk archives not supported');
     const zoff = Number(dv.getBigUint64(loc + 8, true));
     const zb = new DataView(await file.slice(zoff, zoff + 56).arrayBuffer());
     if (zb.getUint32(0, true) !== 0x06064b50) throw new Error('Bad zip64 record');
+    if (zb.getUint32(16, true) || zb.getUint32(20, true) ||
+        zb.getBigUint64(24, true) !== zb.getBigUint64(32, true))
+      throw new Error('Multi-disk archives not supported');
     count = Number(zb.getBigUint64(32, true));
     cdSize = Number(zb.getBigUint64(40, true));
     cdOff = Number(zb.getBigUint64(48, true));
   }
+  if (!Number.isFinite(cdOff) || !Number.isFinite(cdSize) || cdOff > file.size || cdSize > file.size - cdOff)
+    throw new Error('Corrupt zip central directory');
   const cd = new Uint8Array(await file.slice(cdOff, cdOff + cdSize).arrayBuffer());
   const cv = new DataView(cd.buffer);
   const entries = [];
   let o = 0;
-  for (let i = 0; i < count && o + 46 <= cd.length; i++) {
-    if (cv.getUint32(o, true) !== 0x02014b50) break;
+  for (let i = 0; i < count; i++) {
+    if (o + 46 > cd.length || cv.getUint32(o, true) !== 0x02014b50)
+      throw new Error('Corrupt zip central directory');
     const flags = cv.getUint16(o + 8, true);
     const method = cv.getUint16(o + 10, true);
     const mtime = cv.getUint16(o + 12, true);
@@ -115,7 +123,10 @@ export async function zipEntries(file) {
     const nlen = cv.getUint16(o + 28, true);
     const elen = cv.getUint16(o + 30, true);
     const clen = cv.getUint16(o + 32, true);
+    if (cv.getUint16(o + 34, true)) throw new Error('Multi-disk archives not supported');
     let lho = cv.getUint32(o + 42, true);
+    if (o + 46 + nlen + elen + clen > cd.length)
+      throw new Error('Corrupt zip central directory');
     const rawName = cd.subarray(o + 46, o + 46 + nlen);
     // extra fields are always scanned: 0x0001 carries zip64 sizes, 0x9901
     // marks WinZip AES (rejected later, before the method check sees 99)
@@ -157,9 +168,11 @@ export class ZipArchive {
   }
   async dataRange(i) {
     const e = this.entries[i];
+    if (e.lho > this.file.size - 30) throw new Error('Corrupt zip entry');
     const lh = new DataView(await this.file.slice(e.lho, e.lho + 30).arrayBuffer());
     if (lh.getUint32(0, true) !== 0x04034b50) throw new Error('Corrupt zip entry');
     const off = e.lho + 30 + lh.getUint16(26, true) + lh.getUint16(28, true);
+    if (off > this.file.size || e.csize > this.file.size - off) throw new Error('Corrupt zip entry');
     return { e, raw: this.file.slice(off, off + e.csize) };
   }
   // compressed bytes for the entry; encrypted payloads are decrypted first

@@ -5,12 +5,12 @@ import { archive, clearBook, clearRecentHandle, comicTitle, fileKey, pages, setB
 import { decodeAt, drawRotated, resetDecode } from './decode.js';
 import { enterFlow, exitFlow, resetFlow } from './flow.js';
 import { resetPairs } from './layout.js';
-import { rememberRecent, renderRecents } from './recents.js';
+import { isBookRec, rememberRecent, renderRecents } from './recents.js';
 import { S } from './settings.js';
 import { V, bumpShowGen, setBmarks } from './state.js';
 import { closeGrid, drawTicks, hideThumb, prefetchThumbs, resetThumbs } from './thumbs.js';
 import { syncPanel, wake } from './ui.js';
-import { $, ls, natcmp, niceTitle, pglabel, slider, stage, titleEl, toast } from './util.js';
+import { $, fileKeySize, ls, natcmp, niceTitle, pglabel, sameFileContent, sameFileVersion, slider, stage, titleEl, toast } from './util.js';
 import { applySlideshow, renderBookmarks, resetFlip, show } from './view.js';
 import { syncBmk } from './hud.js';
 import { idb } from './idb.js';
@@ -20,19 +20,26 @@ import { loupeOff } from './zoom.js';
 // folder does not freeze the tab
 export async function collectArchives(dir, depth = 3, cap = 4000) {
   const found = [];
-  const walk = async (d, lvl) => {
+  let seen = 0, stop = false;
+  const walk = async (d, lvl, prefix = '') => {
     for await (const h of d.values()) {
-      if (found.length >= cap) return;
-      if (h.kind === 'file') { if (ARCHIVE_EXT.test(h.name)) found.push(h); }
-      else if (h.kind === 'directory' && lvl < depth) await walk(h, lvl + 1);
+      if (found.length >= cap || ++seen > 12000) { stop = true; return; }
+      const path = prefix ? prefix + '/' + h.name : h.name;
+      if (h.kind === 'file') { if (ARCHIVE_EXT.test(h.name)) found.push({ h, path }); }
+      else if (h.kind === 'directory' && lvl < depth) {
+        await walk(h, lvl + 1, path);
+        if (stop) return;
+      }
     }
   };
   await walk(dir, 0);
-  return found.sort((a, b) => natcmp(a.name, b.name));
+  found.sort((a, b) => natcmp(a.path, b.path));
+  return { handles: found.map(x => x.h), paths: found.map(x => x.path) };
 }
 
 actions.openFile = openFile; actions.openHandle = openHandle; actions.openDir = openDir;
-actions.openQueue = openQueue;
+actions.collectArchives = collectArchives;
+actions.openQueue = openQueue; actions.openMenu = openMenu;
 actions.closeFile = closeFile; actions.pickFile = pickFile; actions.pickFolder = pickFolder;
 actions.repickRecent = repickRecent;
 
@@ -80,10 +87,11 @@ export async function openFile(file, h = null, opts = {}) {
     setDirPos(opts.qitem || h);
     titleEl.textContent = comicTitle || niceTitle(file.name);
     titleEl.title = file.name;
+    document.title = `${titleEl.textContent} - MCBMreader`;
     // localStorage can be hand-edited or corrupt; a bad value must not kill the open
     try {
       const bm = JSON.parse(ls.get('mreader.bmk.' + fileKey, '[]'));
-      setBmarks(Array.isArray(bm) ? bm.filter(n => Number.isInteger(n)) : []);
+      setBmarks(Array.isArray(bm) ? bm.filter(n => Number.isInteger(n) && n >= 0 && n < pages.length) : []);
     } catch { setBmarks([]); }
     renderBookmarks();
     syncBmk();
@@ -99,9 +107,11 @@ export async function openFile(file, h = null, opts = {}) {
     V.idx = Math.min(pages.length - 1, Math.max(0, +ls.get('mreader.pos.' + fileKey, 0) || 0));
     if (opts.toEnd) V.idx = pages.length - 1;
     if (Number.isInteger(opts.start)) V.idx = Math.max(0, Math.min(pages.length - 1, opts.start));
-    V.rot = ((+ls.get('mreader.rot.' + fileKey, 0) || 0) % 360 + 360) % 360;
+    const rv = ((+ls.get('mreader.rot.' + fileKey, 0) || 0) % 360 + 360) % 360;
+    V.rot = [0, 90, 180, 270].includes(rv) ? rv : 0;
     const sd = ls.get('mreader.dir.' + fileKey, '');
     if (sd === 'rtl' || sd === 'ltr') S.dir = sd;
+    else if (arc.dirHint === 'rtl' || arc.dirHint === 'ltr') S.dir = arc.dirHint;
     // the last book may have been in scroll layout while this one is not
     const wasFlow = S.layout === 'flow';
     const sl = ls.get('mreader.layout.' + fileKey, '');
@@ -129,7 +139,7 @@ export async function openFile(file, h = null, opts = {}) {
     wake();
     firstRunHint();
   } catch (e) {
-    toast(e.message || 'Failed to open file');
+    if (seq === openSeq) toast(e.message || 'Failed to open file');
   }
 }
 
@@ -150,8 +160,9 @@ export function closeFile() {
   exitFlow();
   stage.replaceChildren();
   setBmarks([]);
-  titleEl.textContent = "Marko's Comic Book & Manga Reader";
+  titleEl.textContent = 'MCBMreader';
   titleEl.title = '';
+  document.title = 'MCBMreader';
   pglabel.textContent = '';
   slider.max = 0; slider.value = 0; slider.disabled = true;
   $('progfill').style.width = '0';
@@ -159,6 +170,7 @@ export function closeFile() {
   renderBookmarks(); drawTicks(); syncBmk();
   document.body.classList.remove('hasfile');
   document.body.classList.add('nofile');
+  syncPanel();
   renderRecents();
   wake();
 }
@@ -167,7 +179,7 @@ export async function pickFile() {
   if ('showOpenFilePicker' in window) {
     try {
       const [h] = await showOpenFilePicker({
-        types: [{ description: 'comics', accept: { 'application/octet-stream': ['.cbz', '.cbr', '.cb7', '.cbt', '.zip', '.rar', '.7z', '.tar', '.pdf'] } }],
+        types: [{ description: 'comics', accept: { 'application/octet-stream': ['.cbz', '.cbr', '.cb7', '.cbt', '.zip', '.rar', '.7z', '.tar', '.pdf', '.epub'] } }],
         multiple: false,
       });
       openFile(await h.getFile(), h);
@@ -187,12 +199,13 @@ export function repickRecent(it) {
   const inp = document.createElement('input');
   inp.type = 'file';
   inp.accept = $('filepick').accept;
-  inp.onchange = () => {
+  inp.onchange = async () => {
     const f = inp.files && inp.files[0];
     if (!f) return;
     const fk = `${f.name}:${f.size}:${f.lastModified}`;
-    if (it.fk && fk !== it.fk) toast(`That is not ${it.name}; opening it anyway`);
-    openFile(f);
+    const claimed = it.fk && (fk === it.fk || sameFileVersion(it.fk, f) || await sameFileContent(it.fk, f));
+    if (it.fk && !claimed) toast(`That is not ${it.name}; opening it anyway`);
+    openFile(f, null, { fk: claimed ? it.fk : undefined });
   };
   inp.click();
 }
@@ -206,19 +219,98 @@ export async function pickFolder() {
     if (e.name !== 'AbortError') toast(e.message);
   }
 }
+
+// one Open menu shared by the HUD button and the welcome screen
+const omenu = $('openmenu');
+const omenuBtns = [$('btnOpenMenu'), $('btnWelcomeOpen')].filter(Boolean);
+let omenuAnchor = omenuBtns[0];
+export function openMenu(open, anchor) {
+  if (!omenu || !omenuAnchor) return;
+  if (anchor) omenuAnchor = anchor;
+  if (open === undefined) open = !omenu.classList.contains('on');
+  if (!open && omenu.contains(document.activeElement)) omenuAnchor.focus();
+  if (open) {
+    omenu.replaceChildren();
+    const mk = (label, fn) => {
+      const b = document.createElement('button');
+      b.setAttribute('role', 'menuitem');
+      b.textContent = label;
+      b.onclick = () => { openMenu(false); fn(); };
+      omenu.appendChild(b);
+    };
+    mk('Open file', pickFile);
+    if ('showDirectoryPicker' in window) mk('Open folder', pickFolder);
+    const r = omenuAnchor.getBoundingClientRect(), w = omenu.offsetWidth || 190;
+    omenu.style.top = r.bottom + 6 + 'px';
+    omenu.style.left = Math.max(8, Math.min(r.left + r.width / 2 - w / 2, innerWidth - w - 8)) + 'px';
+  }
+  omenu.classList.toggle('on', open);
+  for (const b of omenuBtns) {
+    const on = open && b === omenuAnchor;
+    b.classList.toggle('on', on);
+    b.setAttribute('aria-expanded', String(on));
+  }
+  if (open) omenu.querySelector('button')?.focus();
+}
+for (const b of omenuBtns) b.onclick = () => openMenu(undefined, b);
+window.addEventListener('pointerdown', e => {
+  if (omenu.classList.contains('on') && e.target instanceof Node &&
+    !omenu.contains(e.target) && !omenuBtns.some(b => b.contains(e.target)))
+    openMenu(false);
+}, { passive: true });
+async function queueResumeIndex(q) {
+  try {
+    const recs = (await idb.all()).filter(it => isBookRec(it) && !it.hidden)
+      .sort((a, b) => (+b.ts || 0) - (+a.ts || 0));
+    if (!recs.length) return 0;
+    let best = 0, bestTs = 0;
+    const matchHandle = async h => {
+      let rec = recs.find(r => r.handle === h) || null;
+      if (rec) return rec;
+      let f = null;
+      try { f = await h.getFile(); } catch { }
+      const named = recs.filter(r => r.name === h.name);
+      const sized = f ? recs.filter(r => fileKeySize(r.fk) === f.size) : [];
+      for (const pool of [named, sized]) {
+        for (const r of pool) {
+          if (!r.handle || typeof r.handle.isSameEntry !== 'function') continue;
+          try {
+            if (await r.handle.isSameEntry(h)) { rec = r; break; }
+          } catch { }
+        }
+        if (rec) break;
+      }
+      if (!rec && f) rec = sized.find(r => sameFileVersion(r.fk, f)) || null;
+      return rec;
+    };
+    const limit = Math.min(q.length, 500);
+    // stat and compare handles in small parallel batches; serial scans stall
+    // folder opening for hundreds of files
+    for (let base = 0; base < limit; base += 8) {
+      const matches = await Promise.all(q.slice(base, base + 8).map(matchHandle));
+      matches.forEach((rec, j) => {
+        if (rec && rec.ts > bestTs) { best = base + j; bestTs = rec.ts; }
+      });
+    }
+    return best;
+  } catch { return 0; }
+}
 // a folder handle, from the picker or a drop; persisted so the queue survives restarts
 export async function openDir(dir) {
-  const list = await collectArchives(dir);
-  if (!list.length) return toast('No comic archives in that folder');
-  const q = setDirQueue(list);
+  const { handles, paths } = await collectArchives(dir);
+  if (!handles.length) return toast('No comic archives in that folder');
+  const q = setDirQueue(handles, paths);
   try { await idb.put('dirqueue', { dir, ts: Date.now() }); } catch { }
-  openHandle(q[0]);
+  openHandle(q[await queueResumeIndex(q)]);
 }
-// a batch of dropped files: handles or loose { name, getFile } entries, opened in name order
+// a batch of dropped files: handles, recursive { h, path } entries, or loose
+// { name, getFile } entries, opened in path order
 export function openQueue(list) {
   if (!list.length) return toast('Not a comic archive');
-  if (list.length === 1) return openHandle(list[0]);
-  const q = setDirQueue([...list].sort((a, b) => natcmp(a.path || a.name, b.path || b.name)));
+  const qh = x => x.h || x, qp = x => x.path || x.name || (x.h && x.h.name) || '';
+  if (list.length === 1) return openHandle(qh(list[0]));
+  const sorted = [...list].sort((a, b) => natcmp(qp(a), qp(b)));
+  const q = setDirQueue(sorted.map(qh), sorted.map(qp));
   toast(`${q.length} books queued`, 2000);
   openHandle(q[0]);
 }
@@ -233,8 +325,8 @@ export async function restoreQueue() {
   if (!dir || dir.kind !== 'directory') return;
   try {
     if (await dir.queryPermission({ mode: 'read' }) !== 'granted') return;
-    const list = await collectArchives(dir);
-    if (list.length) setDirQueue(list);
+    const { handles, paths } = await collectArchives(dir);
+    if (handles.length) setDirQueue(handles, paths);
   } catch { }
 }
 export async function openHandle(h, toEnd) {

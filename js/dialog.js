@@ -1,5 +1,5 @@
 // dialog.js - modal text input: window.prompt is blocked in installed PWAs
-import { $, trapTab } from './util.js';
+import { $, modalInert, trapTab } from './util.js';
 
 const askEl = $('ask'), askInput = $('askinput'), askHint = $('askhint'), askOk = $('askok');
 let askResolve = null, askPrev = null;
@@ -17,6 +17,7 @@ export function ask({ title, hint = '', value = '', type = 'text', ok = 'OK' }) 
     askInput.inputMode = type === 'tel' ? 'numeric' : '';
     askInput.value = value;
     askEl.classList.add('on');
+    modalInert(true);
     askInput.select();
     askInput.focus();
   });
@@ -24,6 +25,7 @@ export function ask({ title, hint = '', value = '', type = 'text', ok = 'OK' }) 
 function askDone(v) {
   if (!askResolve) return;
   askEl.classList.remove('on');
+  modalInert(false);
   const r = askResolve; askResolve = null;
   r(v);
   if (askPrev && askPrev.isConnected) askPrev.focus();

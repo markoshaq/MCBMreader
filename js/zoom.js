@@ -1,13 +1,13 @@
 // zoom.js - zoom, pan, pinch, swipe, wheel, tap gestures
 import { actions } from './actions.js';
-import { savePos } from './book.js';
-import { cvCache, fillCanvas } from './decode.js';
+import { fileKey, savePos } from './book.js';
+import { cvCache, fillCanvas, renderPage } from './decode.js';
 import { flowZoom, flowZoomAt } from './flow.js';
 import { zoomBadge } from './hud.js';
 import { applyTransform, neededDecodeW, scale, spreadDims } from './layout.js';
 import { S, reducedMotion } from './settings.js';
 import { V } from './state.js';
-import { $, flow, stage, viewport } from './util.js';
+import { $, MAX_DECODE_SIDE, flow, stage, viewport } from './util.js';
 import { next, prev } from './view.js';
 
 let animSeq = 0;
@@ -84,6 +84,9 @@ viewport.addEventListener('pointerdown', e => {
     gesture = {
       mode: overflow ? 'pan' : 'swipe',
       x0: e.clientX, y0: e.clientY, tx0: V.tx, ty0: V.ty, moved: 0, dx: 0, dy: 0,
+      // a tap that dismisses the panel or a menu must not also act on the page
+      chrome: $('panel').classList.contains('on') ||
+        $('presetmenu').classList.contains('on') || $('openmenu').classList.contains('on'),
     };
     viewport.style.cursor = gesture.mode === 'pan' ? 'grabbing' : '';
   }
@@ -133,7 +136,7 @@ viewport.addEventListener('pointerup', e => {
   if (!gesture || pointers.size) return;
   const g = gesture; gesture = null;
   const now = performance.now();
-  if (g.moved < 12) {
+  if (g.moved < 12 && !g.chrome) {
     const near = Math.hypot(e.clientX - lastTapX, e.clientY - lastTapY) <= 40;
     if (now - lastTapT > 280 || !near) {
       lastTapT = now; lastTapX = e.clientX; lastTapY = e.clientY;
@@ -234,7 +237,52 @@ export function loupeToggle() {
 }
 export function loupeOff() {
   if (gesture && gesture.mode === 'loupe') gesture = null;
+  clearHiLoupe();
   loupeShow(false);
+}
+
+const hiLoupe = new Map();
+let hiLoupeBytes = 0;
+function dropHiLoupe(key) {
+  const rec = hiLoupe.get(key);
+  if (!rec) return;
+  if (rec.cv) hiLoupeBytes -= rec.cv.width * rec.cv.height * 4;
+  if (rec.cv) rec.cv.width = 0;
+  hiLoupe.delete(key);
+}
+function clearHiLoupe() {
+  for (const k of [...hiLoupe.keys()]) dropHiLoupe(k);
+  hiLoupeBytes = 0;
+}
+export function loupeHiResWidths() {
+  return [...hiLoupe.values()].map(rec => rec.cv ? rec.cv.width : 0);
+}
+function loupePage(cv, cssW, dpr, sliced) {
+  if (sliced) return cv;
+  const holder = cv.closest('.flowholder');
+  const i = cv.dataset.i != null ? +cv.dataset.i : holder ? +holder.dataset.i : NaN;
+  if (!Number.isInteger(i)) return cv;
+  const want = Math.min(3200, MAX_DECODE_SIDE, Math.max(1, Math.round(cssW * LOUPE_ZOOM * dpr)));
+  if (cv.width >= want * .9) return cv;
+  const key = `${fileKey}:${i}:${want}:${V.rot}:${S.crop}`;
+  let rec = hiLoupe.get(key);
+  if (rec && rec.cv) return rec.cv;
+  if (!rec) {
+    rec = { cv: null };
+    hiLoupe.set(key, rec);
+    while (hiLoupe.size > 3) dropHiLoupe(hiLoupe.keys().next().value);
+    renderPage(i, want, false).then(out => {
+      if (hiLoupe.get(key) !== rec) { out.width = 0; return; }
+      rec.cv = out;
+      hiLoupeBytes += out.width * out.height * 4;
+      while (hiLoupe.size > 3 || hiLoupeBytes > 72 * 1024 * 1024) {
+        const k = hiLoupe.keys().next().value;
+        if (k == null) break;
+        dropHiLoupe(k);
+      }
+    }).catch(() => { if (hiLoupe.get(key) === rec) dropHiLoupe(key); });
+  }
+  return cv;
 }
 
 // redrawn every frame so page turns, scrolling and decodes show up live
@@ -257,7 +305,10 @@ function drawLoupe() {
     if (!cv.width) continue;
     const r = cv.getBoundingClientRect();
     if (r.right < px - half || r.left > px + half || r.bottom < py - half || r.top > py + half) continue;
-    g.drawImage(cv, ((r.left - px) * LOUPE_ZOOM + LOUPE / 2) * dpr, ((r.top - py) * LOUPE_ZOOM + LOUPE / 2) * dpr,
+    const holder = cv.closest('.flowholder');
+    const sliced = holder && holder.querySelectorAll('canvas').length > 1;
+    const src = loupePage(cv, r.width, dpr, sliced);
+    g.drawImage(src, ((r.left - px) * LOUPE_ZOOM + LOUPE / 2) * dpr, ((r.top - py) * LOUPE_ZOOM + LOUPE / 2) * dpr,
       r.width * LOUPE_ZOOM * dpr, r.height * LOUPE_ZOOM * dpr);
   }
   loupeRAF = requestAnimationFrame(drawLoupe);

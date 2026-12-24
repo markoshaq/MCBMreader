@@ -115,6 +115,8 @@ export async function bookFlip(oldIdxs, newIdxs, dir, gen, from) {
       const d = bookDims(p.i);
       const cv = take(partCvs.get(p.i));
       cv.className = 'page';
+      cv.setAttribute('role', 'img');
+      cv.setAttribute('aria-label', `Page ${p.i + 1}`);
       cv.dataset.i = p.i;
       cv.style.width = d.w + 'px'; cv.style.height = d.h + 'px';
       if (p.h) {

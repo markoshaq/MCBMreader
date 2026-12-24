@@ -2,7 +2,7 @@
 import { actions } from './actions.js';
 import { fileKey, writeRecent } from './book.js';
 import { idb } from './idb.js';
-import { $, EYE_OFF_ICON, X_ICON, nameHue, niceTitle, toast } from './util.js';
+import { $, X_ICON, nameHue, niceTitle, sameFileContent, sameFileVersion, toast } from './util.js';
 
 export async function rememberRecent() {
   try { await writeRecent(); renderRecents(); } catch { }
@@ -10,15 +10,15 @@ export async function rememberRecent() {
 
 // books are records with a file handle, or nohandle records from browsers
 // with no File System Access API (a re-pick matches them by fileKey)
-export const isBookRec = it => it && it.name &&
-  (it.nohandle || (it.handle && it.handle.kind === 'file'));
+export const isBookRec = it => it && typeof it.name === 'string' && it.name &&
+  (it.nohandle === true || (it.handle && it.handle.kind === 'file'));
 
 // recents and their persisted page thumbs grow forever otherwise;
 // keep the newest 50 books and drop their t: thumb keys with them
 export async function pruneRecents() {
   try {
-    const books = (await idb.all()).filter(it => isBookRec(it) && !it.scanned)
-      .sort((a, b) => b.ts - a.ts);
+    const books = (await idb.all()).filter(it => isBookRec(it))
+      .sort((a, b) => (+b.ts || 0) - (+a.ts || 0));
     const stale = books.slice(50);
     if (!stale.length) return;
     const keys = await idb.keys('thumbs');
@@ -53,11 +53,13 @@ export async function forgetRecent(it, thumbKeys) {
 }
 
 // comicTitle wins; otherwise the filename gets cleaned up for display
-const dispName = it => it.title || niceTitle(it.name);
+const dispName = it => typeof it.title === 'string' && it.title ? it.title : niceTitle(it.name);
+const recPct = it => Number.isFinite(it.pos) && Number.isFinite(it.total) && it.total > 0
+  ? Math.max(0, Math.min(100, Math.round((it.pos + 1) / it.total * 100))) : null;
 
 function recLabel(it) {
-  const pct = it.total ? ` · ${Math.round((it.pos + 1) / it.total * 100)}%` : '';
-  return dispName(it) + pct;
+  const pct = recPct(it);
+  return (pct == null ? '' : `[${pct}%] `) + dispName(it);
 }
 
 // open a stored book record: grant flow for handle records, file re-pick
@@ -68,22 +70,29 @@ export async function openRecentItem(it) {
     if (it.handle.requestPermission &&
         await it.handle.requestPermission({ mode: 'read' }) !== 'granted')
       return toast('Permission to the file was not granted');
-    actions.openFile(await it.handle.getFile(), it.handle);
+    const f = await it.handle.getFile();
+    const same = sameFileVersion(it.fk, f) || await sameFileContent(it.fk, f);
+    actions.openFile(f, it.handle, { fk: same ? it.fk : undefined });
   } catch (e) { toast(e.message); }
 }
 
+function thumbUrl(img, blob) {
+  const u = URL.createObjectURL(blob);
+  const timer = setTimeout(() => URL.revokeObjectURL(u), 10000);
+  const done = () => { clearTimeout(timer); URL.revokeObjectURL(u); };
+  img.onload = img.onerror = done;
+  img.src = u;
+}
 // cover card for the continue-reading strip: thumb if the book was
 // opened, a spine-marked title placeholder otherwise
 export function bookCard(it) {
   const card = document.createElement('button');
   card.className = 'libcard';
   card.title = it.name;
-  if (it.thumb) {
+  if (it.thumb instanceof Blob) {
     const img = document.createElement('img');
     img.alt = '';
-    const u = URL.createObjectURL(it.thumb);
-    img.src = u;
-    img.onload = img.onerror = () => URL.revokeObjectURL(u);
+    thumbUrl(img, it.thumb);
     card.appendChild(img);
   } else {
     const ph = document.createElement('div');
@@ -100,20 +109,44 @@ export function bookCard(it) {
   const bar = document.createElement('div');
   bar.className = 'pbar';
   const fill = document.createElement('i');
-  fill.style.width = (it.total ? Math.round((it.pos + 1) / it.total * 100) : 0) + '%';
+  fill.style.width = (recPct(it) || 0) + '%';
   bar.appendChild(fill);
   card.append(t, bar);
   card.onclick = () => openRecentItem(it);
   return card;
 }
 
+let renderGen = 0;
 export async function renderRecents() {
-  const pr = $('panelrecents');
+  const gen = ++renderGen;
+  const pr = $('panelrecents'), hr = $('hiddenrecents');
+  let all = [];
+  try { all = await idb.all(); } catch { return; }
+  if (gen !== renderGen) return;
   pr.replaceChildren();
-  let items = [];
-  try { items = await idb.all(); } catch { return; }
-  items = items.filter(it => isBookRec(it) && !it.scanned && !it.hidden)
-    .sort((a, b) => b.ts - a.ts).slice(0, 8);
+  hr.replaceChildren();
+  const hidden = all.filter(it => isBookRec(it) && it.hidden)
+    .sort((a, b) => (+b.ts || 0) - (+a.ts || 0)).slice(0, 20);
+  if (hidden.length) {
+    const h = document.createElement('div');
+    h.className = 'hint';
+    h.textContent = 'Hidden files';
+    hr.appendChild(h);
+    for (const it of hidden) {
+      const row = document.createElement('div');
+      row.className = 'lrow';
+      const b = document.createElement('button');
+      b.textContent = `Unhide ${dispName(it)}`;
+      b.title = it.name;
+      b.onclick = async () => {
+        try { await idb.put(it.k || it.name, { ...it, hidden: false }); renderRecents(); } catch { }
+      };
+      row.appendChild(b);
+      hr.appendChild(row);
+    }
+  }
+  const items = all.filter(it => isBookRec(it) && !it.hidden)
+    .sort((a, b) => (+b.ts || 0) - (+a.ts || 0)).slice(0, 50);
   const lib = $('recents').querySelector('.lib');
   lib.replaceChildren();
   $('recents').classList.toggle('on', items.length > 0);
@@ -125,13 +158,11 @@ export async function renderRecents() {
   for (const it of items) {
     const open = () => openRecentItem(it);
     const pb = document.createElement('button');
-    if (it.thumb) {
+    if (it.thumb instanceof Blob) {
       const im = document.createElement('img');
       im.className = 'rthumb';
       im.alt = '';
-      const u = URL.createObjectURL(it.thumb);
-      im.src = u;
-      im.onload = im.onerror = () => URL.revokeObjectURL(u);
+      thumbUrl(im, it.thumb);
       pb.appendChild(im);
     }
     const rn = document.createElement('span');
@@ -162,8 +193,19 @@ export async function renderRecents() {
     hb.className = 'bmx icon';
     hb.setAttribute('aria-label', `Hide ${dispName(it)} from continue reading`);
     hb.title = 'Hide from continue reading';
-    hb.innerHTML = EYE_OFF_ICON;
-    hb.onclick = async () => { await idb.put(it.k, { ...it, hidden: true }); renderRecents(); };
+    hb.innerHTML = X_ICON;
+    hb.onclick = async () => {
+      try {
+        await idb.put(it.k || it.name, { ...it, hidden: true });
+        renderRecents();
+        toast(`Hidden ${dispName(it)}`, 6000, {
+          label: 'Undo',
+          fn: async () => {
+            try { await idb.put(it.k || it.name, { ...it, hidden: false }); renderRecents(); } catch { }
+          },
+        });
+      } catch { }
+    };
     cell.appendChild(hb);
     lib.appendChild(cell);
   }
@@ -207,11 +249,13 @@ export async function reopenLast() {
   if (!('showOpenFilePicker' in window)) return;
   let items = [];
   try { items = await idb.all(); } catch { return; }
-  const it = items.filter(it => it && !it.scanned && !it.hidden && it.handle && it.handle.kind === 'file')
-    .sort((a, b) => b.ts - a.ts)[0];
+  const it = items.filter(it => it && !it.hidden && it.handle && it.handle.kind === 'file')
+    .sort((a, b) => (+b.ts || 0) - (+a.ts || 0))[0];
   if (!it) return;
   try {
     if (await it.handle.queryPermission({ mode: 'read' }) !== 'granted') return;
-    actions.openFile(await it.handle.getFile(), it.handle);
+    const f = await it.handle.getFile();
+    const same = sameFileVersion(it.fk, f) || await sameFileContent(it.fk, f);
+    actions.openFile(f, it.handle, { fk: same ? it.fk : undefined });
   } catch { }
 }

@@ -9,7 +9,7 @@ import { idb } from './idb.js';
 import { pairOf, pairs, spreadIdxs, spreadMode } from './layout.js';
 import { S } from './settings.js';
 import { V, bmarks } from './state.js';
-import { $, slider, trapTab } from './util.js';
+import { $, modalInert, slider, trapTab } from './util.js';
 
 function sliderSeek(e) {
   const r = slider.getBoundingClientRect();
@@ -50,7 +50,7 @@ slider.addEventListener('pointerdown', e => {
 // per-page tick marks on the slider rail
 const ticksCv = $('ticks');
 let hoverTick = -1;
-export function drawTicks() {
+function paintTicks() {
   const w = slider.clientWidth;
   const ctx = ticksCv.getContext('2d');
   const dpr = devicePixelRatio || 1;
@@ -58,8 +58,13 @@ export function drawTicks() {
   ticksCv.height = 8 * dpr;
   ctx.scale(dpr, dpr);
   const n = pages.length;
-  if (n < 2 || !w) return;
+  if (!w) return;
   const cs = getComputedStyle(document.body);
+  // the input's own track is transparent; the rail lives here so the
+  // thumb, painted above this canvas, covers whatever it passes
+  ctx.fillStyle = cs.getPropertyValue('--line').trim() || '#6e6e6e';
+  ctx.fillRect(0, 2, w, 4);
+  if (n < 2) return;
   const inset = 5, span = w - inset * 2;   // matches thumb travel range
   const tx = i => inset + (S.dir === 'rtl' ? 1 - i / (n - 1) : i / (n - 1)) * span;
   ctx.fillStyle = cs.getPropertyValue('--dim').trim() || '#8a8a8a';
@@ -76,6 +81,11 @@ export function drawTicks() {
   if (hoverTick >= 0 && hoverTick < n) {
     ctx.fillRect(tx(hoverTick) - 1.5, 0, 3, 8);
   }
+}
+let ticksRAF = 0;
+export function drawTicks() {
+  if (ticksRAF) return;
+  ticksRAF = requestAnimationFrame(() => { ticksRAF = 0; paintTicks(); });
 }
 new ResizeObserver(drawTicks).observe(slider);
 
@@ -136,18 +146,39 @@ function cancelThumbs() {
 }
 const tKey = i => `t:${fileKey}:${i}`;
 let prefetchGen = 0;
-// warm the grid in the background while reading; runs strictly behind user work
+const PREFETCH_THUMBS = 160, PERSIST_THUMBS = 240;
+const idleTick = () => new Promise(r => {
+  if ('requestIdleCallback' in window) requestIdleCallback(() => r(), { timeout: 220 });
+  else setTimeout(r, 60);
+});
+// warm nearby thumbs in idle time; far pages still decode when the grid needs them
 export async function prefetchThumbs() {
-  const gen = ++prefetchGen, arc = archive;
+  const gen = ++prefetchGen, arc = archive, center = V.idx;
   await new Promise(r => setTimeout(r, 2500));
-  for (let i = 0; i < pages.length; i++) {
+  const order = Array.from({ length: pages.length }, (_, i) => i)
+    .sort((a, b) => Math.abs(a - center) - Math.abs(b - center))
+    .slice(0, PREFETCH_THUMBS);
+  for (const i of order) {
     if (gen !== prefetchGen || archive !== arc) return;
     while (thumbQ.length || thumbActive) {
       await new Promise(r => setTimeout(r, 400));
       if (gen !== prefetchGen || archive !== arc) return;
     }
     try { await thumbFor(i); } catch { }
+    await idleTick();
   }
+}
+let quotaOk = true, quotaAt = 0;
+async function thumbStorageOk() {
+  if (!navigator.storage || !navigator.storage.estimate) return true;
+  const now = Date.now();
+  if (now - quotaAt < 30000) return quotaOk;
+  try {
+    const e = await navigator.storage.estimate();
+    quotaAt = now;
+    quotaOk = !e.quota || (e.usage / e.quota < .85 && e.usage < 120 * 1024 * 1024);
+  } catch { }
+  return quotaOk;
 }
 export function thumbFor(i) {
   const hit = thumbCache.get(i) || cvCache.get(i);
@@ -176,9 +207,9 @@ export function thumbFor(i) {
           let cv = drawRotated(bmp, 0);
           if (bmp.close) bmp.close();
           // the stored thumb is always the full page; trimming happens per view
-          if (!persisted) cv.toBlob(b => {
+          if (!persisted) cv.toBlob(async b => {
             // thumbs are only worth persisting for books that can be reopened
-            if (b && fk === fileKey)
+            if (b && fk === fileKey && i < PERSIST_THUMBS && await thumbStorageOk())
               idb.put(key, b, 'thumbs').catch(() => { });
           }, 'image/jpeg', .75);
           if (S.crop === 'on' && fk === fileKey) {
@@ -264,18 +295,25 @@ export function openGrid() {
   if (!pages.length) return;
   gridPrev = document.activeElement;
   gridEl.classList.add('on');
+  $('btnGrid').setAttribute('aria-expanded', 'true');
+  modalInert(true);
   gridXPos();
   gridWrap.replaceChildren();
   gridEl.scrollTop = 0;
   gridIO && gridIO.disconnect();
   gridIO = new IntersectionObserver(es => {
     for (const en of es) {
-      if (!en.isIntersecting) continue;
-      gridIO.unobserve(en.target);
       const cell = en.target;
+      cell.dataset.on = en.isIntersecting ? '1' : '';
+      if (!en.isIntersecting) {
+        // hidden grid canvases are backing-store memory, not just DOM nodes
+        for (const cv of cell.querySelectorAll('.gt canvas')) cv.width = 0;
+        cell.querySelector('.gt').replaceChildren();
+        continue;
+      }
       const grp = cell.dataset.i.split(',').map(Number);
       Promise.all(grp.map(thumbFor)).then(cvs => {
-        if (!cell.isConnected) return;
+        if (!cell.isConnected || cell.dataset.on !== '1') return;
         if (cvs.length > 1 && S.dir === 'rtl') cvs.reverse();
         const frag = document.createDocumentFragment();
         for (const cv of cvs) {
@@ -322,16 +360,20 @@ export function openGrid() {
       }
       i += grp.length;
     }
-    if (i < pages.length) setTimeout(step, 0);
+    if (i < pages.length) { setTimeout(step, 0); return; }
+    if (!focused) gridEl.querySelector('.gcell')?.focus({ preventScroll: true });
   };
   let focused = false;
   step();
-  if (!focused) gridEl.querySelector('.gcell')?.focus({ preventScroll: true });
 }
 export function closeGrid() {
+  if (!gridEl.classList.contains('on')) return;
   gridEl.classList.remove('on');
+  $('btnGrid').setAttribute('aria-expanded', 'false');
+  modalInert(false);
   gridIO && gridIO.disconnect();
   gridIO = null;
+  gridWrap.replaceChildren();
   gridBuildGen++;
   gridXBtn.style.right = '';
   if (gridPrev && gridPrev.isConnected) gridPrev.focus();

@@ -3,7 +3,7 @@
 import { cvCache, ensureAllDims, renderPage, rotatedDims, slicePage } from './decode.js';
 import { archive, pages, savePos } from './book.js';
 import { pageLabel, zoomBadge } from './hud.js';
-import { S } from './settings.js';
+import { S, fkeyMul } from './settings.js';
 import { V } from './state.js';
 import { MAX_DECODE_SIDE, flow, flowcol, stage, toast, viewport } from './util.js';
 
@@ -17,7 +17,7 @@ export function applyFlowSb() {
 // ---------- continuous scroll mode ----------
 
 const flowState = { built: 0, io: null };
-let flowDecodeT = 0, flowBuildGen = 0;
+let flowDecodeT = 0, flowBuildGen = 0, flowWPass = 0;
 
 function flowWidthPx() {
   // only width fit maps onto a column; the rest stay on the width slider.
@@ -28,6 +28,7 @@ function flowWidthPx() {
 }
 
 function buildFlow(done) {
+  flowWPass++;   // stop a chunked width pass still walking the old holders
   flowcol.replaceChildren();
   flowState.built = 0;
   flowState.io && flowState.io.disconnect();
@@ -88,7 +89,13 @@ function fillHolder(holder, i, onerr) {
     ? slicePage(i, target) : renderPage(i, target, true).then(cv => [cv]);
   job.then(cvs => {
     if (!holder.isConnected || !holder.dataset.done) return;
-    for (const cv of cvs) { cv.className = 'flowpage'; holder.appendChild(cv); }
+    for (const cv of cvs) {
+      cv.className = 'flowpage';
+      cv.removeAttribute('style');
+      cv.setAttribute('role', 'img');
+      cv.setAttribute('aria-label', `Page ${i + 1}`);
+      holder.appendChild(cv);
+    }
   }).catch(onerr);
 }
 
@@ -105,6 +112,7 @@ export function enterFlow() {
   buildFlow(() => { scrollToPage(target, true); top0 = flow.scrollTop; });
   // 400ms: let the first viewport decodes finish before the index competes
   setTimeout(() => {
+    if (S.layout !== 'flow' || archive !== arc) return;
     ensureAllDims().then(() => {
       if (S.layout !== 'flow' || archive !== arc) return;
       if (Math.abs(flow.scrollTop - top0) < 4) scrollToPage(target, true);
@@ -135,8 +143,8 @@ export function scrollToPage(i, instant) {
   savePos();
 }
 
-// arrow keys scroll at a fixed pace the moment the key goes down and stop
-// the frame it comes up; any other scroll input takes over immediately
+// arrow keys scroll at the configured pace the moment the key goes down and
+// stop the frame it comes up; any other scroll input takes over immediately
 let fkeyV = 0, fkeyRAF = 0, fkeyT = 0;
 export function flowKeyStop() {
   fkeyV = 0;
@@ -150,7 +158,7 @@ export function flowKeyScroll(v) {
     const dt = Math.min(0.1, (now - fkeyT) / 1000);
     fkeyT = now;
     const max = flow.scrollHeight - flow.clientHeight;
-    const nt = Math.max(0, Math.min(max, flow.scrollTop + fkeyV * 620 * dt));
+    const nt = Math.max(0, Math.min(max, flow.scrollTop + fkeyV * 620 * fkeyMul() * dt));
     if ((fkeyV > 0 && nt >= max) || (fkeyV < 0 && nt <= 0)) fkeyV = 0;
     flow.scrollTop = nt;
     fkeyRAF = fkeyV ? requestAnimationFrame(step) : 0;
@@ -164,13 +172,16 @@ flow.addEventListener('pointerdown', flowKeyStop, { passive: true });
 let flowWRAF = 0;
 // style writes on every holder jank when done in one frame; chunk like buildFlow
 function applyFlowWidths(done) {
+  const pass = ++flowWPass;
   const colW = flowWidthPx();
   const kids = flowcol.children;
   let i = 0;
   const step = () => {
+    if (pass !== flowWPass) return;
     const end = Math.min(kids.length, i + 250);
     for (; i < end; i++) {
       const holder = kids[i];
+      if (!holder) return;
       const d = rotatedDims(+holder.dataset.i);
       holder.style.width = colW + 'px';
       holder.style.height = Math.round(colW * d.h / d.w) + 'px';
@@ -237,7 +248,7 @@ flow.addEventListener('scroll', () => {
 });
 
 export function resetFlow() {
-  flowState.built = 0; flowBuildGen++;
+  flowState.built = 0; flowBuildGen++; flowWPass++;
   flowState.io && flowState.io.disconnect();
   flowcol.replaceChildren();
 }

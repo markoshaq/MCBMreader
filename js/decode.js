@@ -13,18 +13,31 @@ const inflight = new Map();
 const recCvs = r => r.cvs || [r.cv];
 const recLive = r => recCvs(r).some(c => c && c.isConnected);
 const recFree = r => recCvs(r).forEach(c => { if (c) c.width = 0; });
+const recBytes = r => recCvs(r).reduce((n, c) => n + (c ? c.width * c.height * 4 : 0), 0);
+let cvBytes = 0;
+function cacheDrop(k) {
+  const r = cvCache.get(k);
+  if (!r) return;
+  cvBytes = Math.max(0, cvBytes - (r.bytes || recBytes(r)));
+  recFree(r);
+  cvCache.delete(k);
+}
 function cachePut(i, rec) {
-  cvCache.delete(i);
+  if (cvCache.has(i)) cacheDrop(i);
+  rec.bytes = recBytes(rec);
+  cvBytes += rec.bytes;
   cvCache.set(i, rec);
   const cap = S.layout === 'flow' ? 36 : 14;
-  while (cvCache.size > cap) {
-    // never blank a canvas that is still on screen
+  const memScale = (navigator.deviceMemory || 4) < 4 ? 0.5 : 1;
+  const capBytes = (S.layout === 'flow' ? 160 : 80) * 1024 * 1024 * memScale;
+  while (cvCache.size > cap || cvBytes > capBytes) {
+    // never blank a canvas that is still on screen, and never free the
+    // just-rendered entry before its caller has a chance to insert it
     let k = null;
     for (const key of cvCache.keys())
-      if (!recLive(cvCache.get(key))) { k = key; break; }
-    if (k == null) k = cvCache.keys().next().value;
-    recFree(cvCache.get(k));
-    cvCache.delete(k);
+      if (key !== i && !recLive(cvCache.get(key))) { k = key; break; }
+    if (k == null) break;
+    cacheDrop(k);
   }
 }
 
@@ -40,7 +53,11 @@ function loadDims() {
         if (arc !== archive || fk !== fileKey || !Array.isArray(arr)) return;
         for (let i = 0; i < Math.min(arr.length, pages.length); i++) {
           const d = arr[i];
-          if (d && d.w && d.h) dims[i] = d;
+          if (d && Number.isFinite(d.w) && Number.isFinite(d.h) &&
+              d.w > 0 && d.h > 0 && d.w < 100000 && d.h < 100000) {
+            if (!Number.isInteger(d.exif) || d.exif < 1 || d.exif > 8) delete d.exif;
+            dims[i] = d;
+          }
         }
       } catch { }
     })();
@@ -87,7 +104,7 @@ export async function flushCrops() {
   } catch { }
 }
 // a margin is a run of rows or columns that all match the page's edge tone
-function detectCrop(src) {
+function detectCropAt(src) {
   const w = src.width, h = src.height;
   if (w < 16 || h < 16) return NOCROP;
   const cv = document.createElement('canvas');
@@ -116,15 +133,27 @@ function detectCrop(src) {
   const f = (n, d) => { const v = n / d; return v < .01 ? 0 : +v.toFixed(4); };
   return { l: f(l, w), t: f(t, h), r: f(r, w), b: f(b, h) };
 }
+function detectCrop(src) {
+  const side = Math.max(src.width, src.height);
+  if (side <= 720) return detectCropAt(src);
+  const sc = 720 / side;
+  const cv = document.createElement('canvas');
+  cv.width = Math.max(1, Math.round(src.width * sc));
+  cv.height = Math.max(1, Math.round(src.height * sc));
+  cv.getContext('2d').drawImage(src, 0, 0, cv.width, cv.height);
+  const out = detectCropAt(cv);
+  cv.width = 0;
+  return out;
+}
 export async function ensureCrop(i) {
+  const arc = archive;
   await loadCrops();
   if (crops[i]) return crops[i];
   if (cropInflight.has(i)) return cropInflight.get(i);
-  const arc = archive;
   const p = (async () => {
     let c = NOCROP;
     try {
-      const bmp = arc.bitmap ? await arc.bitmap(i, 400) : await decodeAt(i, 400, true, 0);
+      const bmp = arc.bitmap ? await arc.bitmap(i, 400) : await decodeAt(i, 400, true, 0, null, arc);
       c = detectCrop(bmp);
       if (bmp.close) bmp.close();
     } catch { }
@@ -135,7 +164,8 @@ export async function ensureCrop(i) {
     return c;
   })();
   cropInflight.set(i, p);
-  p.then(() => cropInflight.delete(i), () => cropInflight.delete(i));
+  const done = () => { if (cropInflight.get(i) === p) cropInflight.delete(i); };
+  p.then(done, done);
   return p;
 }
 const activeCrop = i => {
@@ -153,11 +183,9 @@ export function cropCanvas(src, c) {
   return cv;
 }
 
-export async function ensureDims(i) {
-  await loadDims();
-  if (dims[i]) return dims[i];
+const dimInflight = new Map();
+async function measureDims(i, arc) {
   // a book switch mid-await must not let the old book write stale dims
-  const arc = archive;
   let d;
   if (arc.pageDims) d = await arc.pageDims(i);
   else {
@@ -173,12 +201,28 @@ export async function ensureDims(i) {
       if (arc.head) blob = await arc.getBlob(i);
       const bmp = await createImageBitmap(blob);
       d = { w: bmp.width, h: bmp.height };
+      if (cropOn()) {
+        await loadCrops();
+        if (!crops[i]) { crops[i] = detectCrop(bmp); cropsDirty = true; }
+      }
       bmp.close();
     }
   }
   if (!d.w || !d.h) throw new Error('Bad image');
   if (arc === archive) { dims[i] = d; dimsDirty = true; }
   return d;
+}
+export async function ensureDims(i) {
+  const arc = archive;
+  await loadDims();
+  if (arc !== archive) throw new Error('Book changed');
+  if (dims[i]) return dims[i];
+  if (dimInflight.has(i)) return dimInflight.get(i);
+  const p = measureDims(i, arc);
+  dimInflight.set(i, p);
+  const done = () => { if (dimInflight.get(i) === p) dimInflight.delete(i); };
+  p.then(done, done);
+  return p;
 }
 
 export function rotatedDims(i) {
@@ -188,12 +232,56 @@ export function rotatedDims(i) {
   return (V.rot % 180) ? { w: d.h, h: d.w } : d;
 }
 
-export async function decodeAt(i, targetW, fast, rot = V.rot, c = null) {
-  if (archive.bitmap) {
-    if (!c) return await archive.bitmap(i, targetW);
+function cropPixels(src, sx, sy, sw, sh) {
+  sx = Math.max(0, Math.min(src.width - 1, Math.round(sx)));
+  sy = Math.max(0, Math.min(src.height - 1, Math.round(sy)));
+  sw = Math.max(1, Math.min(src.width - sx, Math.round(sw)));
+  sh = Math.max(1, Math.min(src.height - sy, Math.round(sh)));
+  const cv = document.createElement('canvas');
+  cv.width = sw; cv.height = sh;
+  cv.getContext('2d').drawImage(src, sx, sy, sw, sh, 0, 0, sw, sh);
+  if (src.close) src.close();
+  return cv;
+}
+async function decodeSource(i, o, arc) {
+  if (arc.decodeBitmap) {
+    try { return await arc.decodeBitmap(i, o); }
+    catch (e) { if (!e.workerUnsupported) throw e; }
+  }
+  const blob = await arc.getBlob(i);
+  const opts = { resizeWidth: o.rw, resizeHeight: o.rh, resizeQuality: o.fast ? 'low' : 'high' };
+  const scaleSrc = src => {
+    if (src.width === o.rw && src.height === o.rh) return src;
+    const cv = document.createElement('canvas');
+    cv.width = o.rw; cv.height = o.rh;
+    const ctx = cv.getContext('2d');
+    ctx.imageSmoothingEnabled = true;
+    ctx.imageSmoothingQuality = o.fast ? 'low' : 'high';
+    ctx.drawImage(src, 0, 0, cv.width, cv.height);
+    if (src.close) src.close(); else src.width = 0;
+    return cv;
+  };
+  try {
+    return o.crop ? await createImageBitmap(blob, o.sx, o.sy, o.sw, o.sh, opts)
+      : await createImageBitmap(blob, opts);
+  } catch {
+    try {
+      const bmp = o.crop ? await createImageBitmap(blob, o.sx, o.sy, o.sw, o.sh)
+        : await createImageBitmap(blob);
+      return scaleSrc(bmp);
+    } catch {
+      const bmp = await createImageBitmap(blob);   // browsers that lack resize opts
+      return scaleSrc(o.crop ? cropPixels(bmp, o.sx, o.sy, o.sw, o.sh) : bmp);
+    }
+  }
+}
+
+export async function decodeAt(i, targetW, fast, rot = V.rot, c = null, arc = archive) {
+  if (arc.bitmap) {
+    if (!c) return await arc.bitmap(i, targetW);
     // render the full page wide enough that the kept part lands at targetW
     const keep = (rot % 180) ? 1 - c.t - c.b : 1 - c.l - c.r;
-    return cropCanvas(await archive.bitmap(i, targetW / keep), c);
+    return cropCanvas(await arc.bitmap(i, targetW / keep), c);
   }
   const d = dims[i] || await ensureDims(i);
   const sx = c ? Math.round(d.w * c.l) : 0, sy = c ? Math.round(d.h * c.t) : 0;
@@ -203,16 +291,18 @@ export async function decodeAt(i, targetW, fast, rot = V.rot, c = null) {
   // a quarter-turned page still decodes to the width it will display at
   const rd = (rot % 180) ? { w: sh, h: sw } : { w: sw, h: sh };
   const scale = Math.min(1, targetW / rd.w, MAX_DECODE_SIDE / rd.w, MAX_DECODE_SIDE / rd.h);
+  // EXIF-oriented rasters reach the browser already transformed. Crop the
+  // oriented bitmap here instead of sending pre-orientation crop rectangles
+  // into createImageBitmap.
+  if (c && d.exif && d.exif !== 1) {
+    const rw = Math.max(8, Math.round(d.w * scale));
+    const rh = Math.max(8, Math.round(d.h * scale));
+    const bmp = await decodeSource(i, { crop: false, sx: 0, sy: 0, sw: d.w, sh: d.h, rw, rh, fast }, arc);
+    return cropPixels(bmp, sx * scale, sy * scale, sw * scale, sh * scale);
+  }
   const rw = Math.max(8, Math.round(sw * scale));
   const rh = Math.max(8, Math.round(sh * scale));
-  const blob = await archive.getBlob(i);
-  const opts = { resizeWidth: rw, resizeHeight: rh, resizeQuality: fast ? 'low' : 'high' };
-  try {
-    return c ? await createImageBitmap(blob, sx, sy, sw, sh, opts) : await createImageBitmap(blob, opts);
-  } catch {
-    const bmp = await createImageBitmap(blob);   // browsers that lack resize opts
-    return c ? cropCanvas(bmp, c) : bmp;
-  }
+  return await decodeSource(i, { crop: !!c, sx, sy, sw, sh, rw, rh, fast }, arc);
 }
 
 export function drawRotated(bmp, rot) {
@@ -233,10 +323,10 @@ export function drawRotated(bmp, rot) {
 export function renderPage(i, targetW, useCache = true) {
   // capture rot up front: the inflight key and the drawn pixels must agree,
   // and a mid-decode rotation must not write a stale-rot canvas to the cache
-  const rot = V.rot;
+  const rot = V.rot, arc = archive;
   // raster pages top out at native res, so a request past that can never
   // hit; compare and key against what a decode could actually produce
-  const want = archive && !archive.bitmap && dims[i]
+  const want = arc && !arc.bitmap && dims[i]
     ? Math.min(targetW, rotatedDims(i).w, MAX_DECODE_SIDE) : targetW;
   const trim = cropOn();
   if (useCache) {
@@ -250,9 +340,8 @@ export function renderPage(i, targetW, useCache = true) {
   if (inflight.has(key)) return inflight.get(key);
   const p = (async () => {
     // cache writes must land on the book that asked for the decode
-    const arc = archive;
     const c = trim ? await ensureCrop(i) : null;
-    const bmp = await decodeAt(i, want, false, rot, c && (c.l || c.t || c.r || c.b) ? c : null);
+    const bmp = await decodeAt(i, want, false, rot, c && (c.l || c.t || c.r || c.b) ? c : null, arc);
     const cv = drawRotated(bmp, rot);
     if (bmp.close) bmp.close();
     if (useCache && arc === archive && V.rot === rot && cropOn() === trim)
@@ -261,7 +350,8 @@ export function renderPage(i, targetW, useCache = true) {
   })();
   inflight.set(key, p);
   // .finally would surface an unhandled rejection whenever a decode fails
-  p.then(() => inflight.delete(key), () => inflight.delete(key));
+  const done = () => { if (inflight.get(key) === p) inflight.delete(key); };
+  p.then(done, done);
   return p;
 }
 
@@ -286,6 +376,9 @@ export function slicePage(i, targetW) {
     // source-cropped; a tall page there stays a single capped decode
     if (arc.bitmap) return [await renderPage(i, want)];
     const d0 = dims[i] || await ensureDims(i);
+    // EXIF rotation changes the source rectangle space, so band cropping is
+    // not safe; one capped oriented render is better than reading the wrong bands
+    if (d0.exif && d0.exif !== 1) return [await renderPage(i, want)];
     const c = trim ? await ensureCrop(i) : null;
     const cc = c && (c.l || c.t || c.r || c.b) ? c : null;
     const sx = cc ? Math.round(d0.w * cc.l) : 0, sy = cc ? Math.round(d0.h * cc.t) : 0;
@@ -294,7 +387,6 @@ export function slicePage(i, targetW) {
     const swap = rot % 180 !== 0;
     const rw = swap ? sh : sw, rh = swap ? sw : sh;
     const sc = Math.min(1, want / rw);
-    const blob = await arc.getBlob(i);
     const cvs = [];
     for (let y0 = 0; y0 < rh; y0 += MAX_DECODE_SIDE) {
       const hh = Math.min(rh - y0, MAX_DECODE_SIDE);
@@ -302,15 +394,10 @@ export function slicePage(i, targetW) {
       let bx, by, bw, bh;
       if (!swap) { bx = sx; by = sy + (rot === 180 ? rh - y0 - hh : y0); bw = sw; bh = hh; }
       else if (rot === 90) { bx = sx + y0; by = sy; bw = hh; bh = sh; }
-      else { bx = sx + rw - y0 - hh; by = sy; bw = hh; bh = sh; }
+      else { bx = sx + sw - y0 - hh; by = sy; bw = hh; bh = sh; }
       const ow = Math.max(8, Math.round(bw * sc)), oh = Math.max(8, Math.round(bh * sc));
-      let bmp;
-      try {
-        bmp = await createImageBitmap(blob, bx, by, bw, bh,
-          { resizeWidth: ow, resizeHeight: oh, resizeQuality: 'high' });
-      } catch {
-        bmp = await createImageBitmap(blob, bx, by, bw, bh);
-      }
+      const bmp = await decodeSource(i, { crop: true, sx: bx, sy: by, sw: bw, sh: bh,
+        rw: ow, rh: oh, fast: false }, arc);
       const cv = drawRotated(bmp, rot);
       if (bmp.close) bmp.close();
       cvs.push(cv);
@@ -322,7 +409,8 @@ export function slicePage(i, targetW) {
     return cvs;
   })();
   inflight.set(key, p);
-  p.then(() => inflight.delete(key), () => inflight.delete(key));
+  const done = () => { if (inflight.get(key) === p) inflight.delete(key); };
+  p.then(done, done);
   return p;
 }
 
@@ -331,6 +419,8 @@ export function fillCanvas(el, i, want, gen) {
     if ((gen != null && gen !== showGen) || !el.isConnected) return;
     el.replaceWith(cv);
     cv.className = 'page';
+    cv.setAttribute('role', 'img');
+    cv.setAttribute('aria-label', `Page ${i + 1}`);
     cv.style.width = el.style.width;
     cv.style.height = el.style.height;
     cv.style.borderRadius = el.style.borderRadius;
@@ -339,7 +429,7 @@ export function fillCanvas(el, i, want, gen) {
       cv.style.marginLeft = cv.style.marginTop = '';
     cv.dataset.i = i;
   }).catch(e => {
-    if (gen != null && gen !== showGen) return;
+    if ((gen != null && gen !== showGen) || !el.isConnected) return;
     toast(`Page ${i + 1}: ${e.message}`);
     // draw a visible failure marker so the stage is not left blank
     const ctx = el.getContext('2d');
@@ -358,7 +448,7 @@ export function preloadAround(idx, want) {
   if (S.layout === 'flow') return;
   for (const i of [idx + 1, idx + 2, idx - 1]) {
     if (i < 0 || i >= pages.length) continue;
-    if (archive.getBlob) archive.getBlob(i).catch(() => {});
+    if (archive.getBlob && !archive.decodeBitmap) archive.getBlob(i).catch(() => {});
     ensureDims(i).then(() => renderPage(i, want(i))).catch(() => {});
   }
 }
@@ -368,26 +458,45 @@ let idxRuns = 0, idxShowT = 0;
 export async function ensureAllDims() {
   const arc = archive, n = pages.length, trim = cropOn();
   const run = ++idxRuns;
+  const total = trim ? n * 2 : n;
   let done = 0;
-  const paint = () => { if (run === idxRuns) idxBadge.textContent = `Indexing pages ${done}/${n}`; };
+  const paint = () => { if (run === idxRuns) idxBadge.textContent = `Indexing pages ${done}/${total}`; };
+  const idle = () => new Promise(r => {
+    if ('requestIdleCallback' in window) requestIdleCallback(() => r(), { timeout: 160 });
+    else setTimeout(r, 24);
+  });
   clearTimeout(idxShowT);
   idxShowT = setTimeout(() => { if (run === idxRuns && archive === arc) { paint(); idxBadge.classList.add('on'); } }, 300);
   try {
-    // a worker pool with a yield between pages: the head inflates run on
-    // the main thread, so without the gap they starve page decodes
+    // zip heads serialize in the worker; solid archives get a smaller pool
+    // because every miss can mean a full extraction
     let next = 0;
-    const workers = Array.from({ length: Math.min(16, n) }, async () => {
+    const conc = Math.max(1, Math.min(arc.indexConcurrency || 4, n));
+    const workers = Array.from({ length: conc }, async () => {
       while (next < n) {
-        if (archive !== arc) return;
+        if (archive !== arc || run !== idxRuns) return;
         const i = next++;
-        await ensureDims(i).then(() => trim && ensureCrop(i)).catch(() => {})
+        await ensureDims(i).catch(() => {})
           .then(() => { done++; paint(); });
         await new Promise(r => setTimeout(r, 0));
       }
     });
     await Promise.all(workers);
     await flushDims();
-    if (trim) await flushCrops();
+    if (trim) {
+      // crop detection is lower priority than dimensions: visible pages are
+      // already done by show(), then the rest fills in one page at a time
+      const center = V.idx;
+      const order = Array.from({ length: n }, (_, i) => i)
+        .sort((a, b) => Math.abs(a - center) - Math.abs(b - center));
+      for (const i of order) {
+        if (archive !== arc || run !== idxRuns || !cropOn()) return;
+        await ensureCrop(i).catch(() => {});
+        done++; paint();
+        await idle();
+      }
+      await flushCrops();
+    }
   } finally {
     if (run === idxRuns) { clearTimeout(idxShowT); idxBadge.classList.remove('on'); }
   }
@@ -395,8 +504,8 @@ export async function ensureAllDims() {
 
 
 export function resetDecode() {
-  cvCache.forEach(recFree); cvCache.clear();
-  dims.length = 0; inflight.clear();
+  cvCache.forEach(recFree); cvCache.clear(); cvBytes = 0;
+  dims.length = 0; inflight.clear(); dimInflight.clear();
   dimsLoaded = null; dimsDirty = false;
   crops.length = 0; cropInflight.clear();
   cropsLoaded = null; cropsDirty = false; clearTimeout(cropFlushT);
@@ -405,5 +514,5 @@ export function resetDecode() {
 
 // cached canvases hold the old framing; drop them before relayout
 export function resetCanvases() {
-  cvCache.forEach(recFree); cvCache.clear();
+  cvCache.forEach(recFree); cvCache.clear(); cvBytes = 0;
 }

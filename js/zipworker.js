@@ -4,6 +4,7 @@
 //           {type:'password', pw}          {type:'ready', names, infoText}
 //   main -> {type:'head', id, i, n}        worker -> {type:'data', id, buf}
 //   main -> {type:'blob', id, i}           worker -> {type:'data', id, buf}
+//   main -> {type:'bitmap', id, i, ...}    worker -> {type:'bitmap', id, bitmap}
 //   any error                              worker -> {type:'error', id, message}
 import { zipEntries, ZipArchive, ZipCipher, IMG_EXTS, extOf, isJunk, isUnsafe } from './zipcore.js';
 
@@ -82,8 +83,42 @@ self.onmessage = async ({ data: m }) => {
         .catch(e => reply({ type: 'error', id: m.id, message: e.message }));
     } else if (m.type === 'blob') {
       const blob = await z.blob(m.i);
-      const buf = await blob.arrayBuffer();
-      reply({ type: 'data', id: m.id, buf }, [buf]);
+      reply({ type: 'data', id: m.id, blob });
+    } else if (m.type === 'bitmap') {
+      if (typeof createImageBitmap !== 'function') {
+        reply({ type: 'error', id: m.id, message: 'Worker bitmap decode unsupported', unsupported: true });
+        return;
+      }
+      let blob;
+      try { blob = await z.blob(m.i); }
+      catch (e) { reply({ type: 'error', id: m.id, message: e.message }); return; }
+      const opts = { resizeWidth: m.rw, resizeHeight: m.rh, resizeQuality: m.fast ? 'low' : 'high' };
+      try {
+        let bmp;
+        try {
+          bmp = m.crop ? await createImageBitmap(blob, m.sx, m.sy, m.sw, m.sh, opts)
+            : await createImageBitmap(blob, opts);
+        } catch {
+          bmp = m.crop ? await createImageBitmap(blob, m.sx, m.sy, m.sw, m.sh)
+            : await createImageBitmap(blob);
+        }
+        if (bmp.width !== m.rw || bmp.height !== m.rh) {
+          if (typeof OffscreenCanvas !== 'function') {
+            bmp.close();
+            throw new Error('Worker bitmap resize unsupported');
+          }
+          const cv = new OffscreenCanvas(m.rw, m.rh);
+          const ctx = cv.getContext('2d');
+          ctx.imageSmoothingEnabled = true;
+          ctx.imageSmoothingQuality = m.fast ? 'low' : 'high';
+          ctx.drawImage(bmp, 0, 0, cv.width, cv.height);
+          bmp.close();
+          bmp = cv.transferToImageBitmap();
+        }
+        reply({ type: 'bitmap', id: m.id, bitmap: bmp }, [bmp]);
+      } catch (e) {
+        reply({ type: 'error', id: m.id, message: e.message, unsupported: true });
+      }
     }
   } catch (e) {
     reply({ type: 'error', id: m.id, message: e.message });

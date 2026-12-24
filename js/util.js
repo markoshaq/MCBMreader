@@ -9,12 +9,27 @@ export const ls = {
   set(k, v) { try { localStorage.setItem(k, v); } catch { } },
 };
 
-export function toast(msg, ms = 4000) {
+export function toast(msg, ms = 4000, action = null) {
   const t = $('toast');
-  t.textContent = msg;
+  t.replaceChildren(document.createTextNode(msg));
+  if (action) {
+    const b = document.createElement('button');
+    b.type = 'button';
+    b.textContent = action.label;
+    b.onclick = () => { t.classList.remove('on'); action.fn(); };
+    t.appendChild(b);
+    setTimeout(() => { if (t.classList.contains('on')) b.focus(); }, 0);
+  }
   t.classList.add('on');
   clearTimeout(t._h);
   t._h = setTimeout(() => t.classList.remove('on'), ms);
+}
+
+export function modalInert(on) {
+  for (const id of ['viewport', 'hudtop', 'hudbot', 'panel', 'welcome']) {
+    const el = $(id);
+    if (el) el.inert = on;
+  }
 }
 
 // keep Tab cycling inside a modal instead of escaping to the page behind it
@@ -39,7 +54,11 @@ export function natcmp(a, b) {
     const p = x[i], q = y[i];
     if (p === q) continue;
     const pn = +p, qn = +q;
-    if (!Number.isNaN(pn) && !Number.isNaN(qn) && p !== '' && q !== '') return pn - qn;
+    if (!Number.isNaN(pn) && !Number.isNaN(qn) && p !== '' && q !== '') {
+      const d = pn - qn;
+      if (d) return d;
+      if (p.length !== q.length) return p.length - q.length;
+    }
     return p.toLowerCase() < q.toLowerCase() ? -1 : 1;
   }
   return x.length - y.length;
@@ -47,6 +66,38 @@ export function natcmp(a, b) {
 export function extOf(name) {
   const i = name.lastIndexOf('.');
   return i < 0 ? '' : name.slice(i).toLowerCase();
+}
+export function fileKeySize(fk) {
+  const parts = String(fk || '').split(':');
+  return parts.length < 2 ? NaN : +parts[parts.length - 2];
+}
+export function sameFileVersion(fk, file) {
+  if (!fk || !file) return false;
+  const parts = String(fk).split(':');
+  if (parts.length < 3) return false;
+  const mtime = parts.pop(), size = parts.pop();
+  return +size === file.size && +mtime === file.lastModified;
+}
+// small byte validator for remote/shared keys and renamed local files:
+// size plus the first and last 64K, not the whole archive
+export async function fileContentHash(file) {
+  try {
+    if (!crypto.subtle) return '';
+    const n = 65536;
+    const first = new Uint8Array(await file.slice(0, n).arrayBuffer());
+    const last = file.size > n
+      ? new Uint8Array(await file.slice(Math.max(n, file.size - n)).arrayBuffer())
+      : new Uint8Array(0);
+    const pre = new TextEncoder().encode(file.size + ':');
+    const all = new Uint8Array(pre.length + first.length + last.length);
+    all.set(pre); all.set(first, pre.length); all.set(last, pre.length + first.length);
+    return [...new Uint8Array(await crypto.subtle.digest('SHA-256', all))]
+      .map(b => b.toString(16).padStart(2, '0')).join('');
+  } catch { return ''; }
+}
+export async function sameFileContent(fk, file) {
+  const ch = String(fk || '').split(':').pop();
+  return /^[0-9a-f]{64}$/.test(ch) && ch === await fileContentHash(file);
 }
 
 const STOPWORDS = new Set('a an and as at but by de di do for from in no of on or the to vs with'.split(' '));
@@ -77,5 +128,3 @@ export function nameHue(name) {
 
 export const MAX_DECODE_SIDE = 8192;     // bitmap cap, keeps canvas memory sane
 export const X_ICON = '<svg aria-hidden="true" viewBox="0 0 24 24"><path d="M18 6 6 18M6 6l12 12"/></svg>';
-export const EYE_OFF_ICON = '<svg aria-hidden="true" viewBox="0 0 24 24"><path d="M17.94 17.94A10.07 10.07 0 0 1 12 20c-7 0-11-8-11-8a18.45 18.45 0 0 1 5.06-5.94M9.9 4.24A9.12 9.12 0 0 1 12 4c7 0 11 8 11 8a18.5 18.5 0 0 1-2.16 3.19"/><path d="m1 1 22 22"/></svg>';
-export const LIST_ICON = '<svg aria-hidden="true" viewBox="0 0 24 24"><path d="M8 6h13M8 12h13M8 18h13M3.5 6h.01M3.5 12h.01M3.5 18h.01"/></svg>';

@@ -7,13 +7,20 @@ import { $, ls } from './util.js';
 // a truncated or hand-edited cfg must not keep the app from booting
 let savedCfg = {};
 try { savedCfg = JSON.parse(ls.get('mreader.cfg', '{}')) || {}; } catch { }
-export const S = Object.assign({
+const DEFAULTS = {
   fit: 'contain', layout: 'single', dir: 'rtl', wheel: 'zoom',
   bg: 'black', cover: 'yes', anim: 'on', animspeed: 'normal', keepzoom: 'reset',
   dim: 100, contrast: 100, floww: 96, flowgap: 'gap', flowsb: 'on', slideshow: '0', preset: '',
   prog: 'on', sat: 100, tapzone: 'normal', pairshift: 'off', crop: 'off',
-  webtoon: 'off',
-}, savedCfg);
+  webtoon: 'off', fkeyspeed: 5, stretch: 'off',
+};
+export function copySettings(dst, src) {
+  if (!src || typeof src !== 'object') return;
+  for (const [k, v] of Object.entries(src))
+    if (Object.hasOwn(DEFAULTS, k)) dst[k] = v;
+}
+export const S = { ...DEFAULTS };
+copySettings(S, savedCfg);
 normalizeSettings();
 
 // localStorage can be hand-edited or come from an older build; anything
@@ -36,9 +43,11 @@ export function normalizeSettings() {
     ['pairshift', ['off', 'on'], 'off'],
     ['crop', ['off', 'on'], 'off'],
     ['webtoon', ['off', 'on'], 'off'],
+    ['stretch', ['off', 'on'], 'off'],
   ]) if (!vs.includes(S[k])) S[k] = d;
   for (const [k, d, lo, hi] of [['dim', 100, 40, 100],
-    ['contrast', 100, 50, 150], ['floww', 96, 50, 100], ['sat', 100, 0, 150]])
+    ['contrast', 100, 50, 150], ['floww', 96, 50, 100], ['sat', 100, 0, 150],
+    ['fkeyspeed', 5, 1, 9]])
     S[k] = Math.min(hi, Math.max(lo, Number.isFinite(+S[k]) && S[k] !== '' && S[k] != null ? +S[k] : d));
   // slideshow feeds setInterval directly; a hand-edited negative would strobe
   S.slideshow = String(Math.min(3600, Math.max(0, +S.slideshow || 0)));
@@ -50,7 +59,6 @@ export function applyBg() {
   document.body.classList.toggle('bg-white', S.bg === 'white');
   const bg = S.bg === 'white' ? '#fff' : S.bg === 'dark' ? '#161616' : '#000';
   document.body.style.setProperty('--bg', bg);
-  document.querySelector('meta[name=theme-color]').content = bg;
 }
 
 export function applyDim() {
@@ -68,3 +76,5 @@ export function applyProg() {
 export const reducedMotion = () => matchMedia('(prefers-reduced-motion: reduce)').matches;
 const ANIM_F = { slow: 1.6, normal: 1, fast: .55 };
 export const animDur = ms => ms * (ANIM_F[S.animspeed] || 1);
+// 9-step arrow scroll speed: step 5 is 1x, each step a quarter octave
+export const fkeyMul = () => Math.pow(2, (S.fkeyspeed - 5) / 4);

@@ -12,15 +12,22 @@ export const idb = {
           db.createObjectStore('handles');
         if (!db.objectStoreNames.contains('thumbs'))
           db.createObjectStore('thumbs');
-        // v1 kept page thumbs as t: blobs inside handles; the versionchange
-        // transaction covers every store, so sweep them out once here
+        // v1 kept page thumbs as t: blobs inside handles; move them into
+        // the dedicated store inside the versionchange transaction
         const tx = e.target.transaction;
         if (tx && db.objectStoreNames.contains('handles')) {
           const os = tx.objectStore('handles');
+          const ts = tx.objectStore('thumbs');
           const req = os.getAllKeys();
           req.onsuccess = () => {
-            for (const k of req.result || [])
-              if (typeof k === 'string' && k.startsWith('t:')) os.delete(k);
+            for (const k of req.result || []) {
+              if (typeof k !== 'string' || !k.startsWith('t:')) continue;
+              const got = os.get(k);
+              got.onsuccess = () => {
+                if (got.result instanceof Blob) ts.put(got.result, k);
+                os.delete(k);
+              };
+            }
           };
         }
       };

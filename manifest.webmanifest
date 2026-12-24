@@ -1,8 +1,8 @@
 {
   "id": ".",
-  "name": "Marko's Comic Book & Manga Reader",
-  "short_name": "Comic Reader",
-  "description": "Read comic book archives and manga files in the browser. CBZ, CBR, CB7, CBT, ZIP, RAR, TAR and PDF. Works offline.",
+  "name": "MCBMreader",
+  "short_name": "MCBMreader",
+  "description": "Read comic book archives and manga files in the browser. CBZ, CBR, CB7, CBT, ZIP, RAR, 7Z, TAR, PDF and EPUB. Works offline.",
   "lang": "en",
   "categories": ["books", "utilities"],
   "start_url": ".",
@@ -22,8 +22,8 @@
       "files": [
         {
           "name": "file",
-          "accept": [".cbz", ".cbr", ".cb7", ".cbt", ".zip", ".rar", ".7z", ".tar", ".pdf",
-            "application/vnd.comicbook+zip", "application/vnd.comicbook-rar", "application/pdf",
+          "accept": [".cbz", ".cbr", ".cb7", ".cbt", ".zip", ".rar", ".7z", ".tar", ".pdf", ".epub",
+            "application/vnd.comicbook+zip", "application/epub+zip", "application/vnd.comicbook-rar", "application/pdf",
             "application/zip", "application/x-rar-compressed", "application/x-7z-compressed",
             "application/x-tar", "application/octet-stream"]
         }
@@ -37,11 +37,12 @@
         "application/vnd.comicbook+zip": [".cbz"],
         "application/vnd.comicbook-rar": [".cbr"],
         "application/pdf": [".pdf"],
+        "application/epub+zip": [".epub"],
         "application/zip": [".zip"],
         "application/x-rar-compressed": [".rar"],
         "application/x-7z-compressed": [".cb7", ".7z"],
         "application/x-tar": [".cbt", ".tar"],
-        "application/octet-stream": [".cbz", ".cbr", ".cb7", ".cbt", ".zip", ".rar"]
+        "application/octet-stream": [".cbz", ".cbr", ".cb7", ".cbt", ".zip", ".rar", ".epub"]
       }
     }
   ]

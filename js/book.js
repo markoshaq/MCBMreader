@@ -8,7 +8,7 @@ export let pages = [];
 export let fileKey = '';
 export let comicTitle = null, lastThumb = null, comicInfo = null, bookFile = null;
 export let recentHandle = null;
-let dirQueue = [], dirIdx = -1;
+let dirQueue = [], dirIdx = -1, dirPaths = new WeakMap();
 
 export function setBook(a, pgs, fk, title, info, file) {
   archive = a; pages = pgs; fileKey = fk; comicTitle = title;
@@ -19,28 +19,50 @@ export function clearBook() {
   archive = null; pages = []; fileKey = ''; comicTitle = null; comicInfo = null; bookFile = null;
 }
 export function setLastThumb(b) { lastThumb = b; }
-export function setDirQueue(list) { dirQueue = list || []; dirIdx = -1; return dirQueue; }
+export function setDirQueue(list, paths = null) {
+  dirQueue = list || [];
+  dirIdx = -1;
+  dirPaths = new WeakMap();
+  if (paths) dirQueue.forEach((h, i) => { if (paths[i]) dirPaths.set(h, paths[i]); });
+  return dirQueue;
+}
+export const dirQueueItems = () => dirQueue;
+export const dirQueuePath = h => (h && (h.path || dirPaths.get(h) || h.name)) || '';
 // the open book's slot in the queue; loose dropped files have no handle to match by name
 export function setDirPos(item) { dirIdx = item ? dirQueue.indexOf(item) : -1; }
+export function dirQueueIndex() {
+  if (dirIdx >= 0) return dirIdx;
+  // a restored queue holds fresh handles, so the reopened recent matches by name
+  return recentHandle ? dirQueue.findIndex(h => h.name === recentHandle.name) : -1;
+}
 
 // every opened book goes on the shelf: a handle-backed record reopens
 // directly, a nohandle one re-picks the file and matches by fileKey
 let recentSaveT = 0;
-export async function writeRecent() {
-  if (!fileKey) return;
+const recentWriteQ = new Map();
+export function writeRecent() {
+  if (!fileKey) return Promise.resolve();
   // capture now: the awaits below can straddle a book switch
   const rec = { name: recentHandle ? recentHandle.name : (bookFile ? bookFile.name : ''),
     fk: fileKey, k: fileKey, ts: Date.now(), title: comicTitle || '', pos: V.idx, total: pages.length };
   if (recentHandle) rec.handle = recentHandle; else rec.nohandle = true;
   const thumb = lastThumb;
-  try {
-    // keyed by file identity, not name: same-name files must not overwrite
-    const old = (await idb.get(rec.k)) || (await idb.get(rec.name)) || {};
-    await idb.put(rec.k, { ...rec, title: rec.title || old.title || '',
-      thumb: thumb || old.thumb, added: old.added || rec.ts,
-      ...(old.hidden ? { hidden: true } : {}) });
-    if (rec.k !== rec.name && rec.name) await idb.del(rec.name);   // drop the legacy name-keyed entry
-  } catch { }
+  // same-book writes overlap when a cover finishes right after the open write;
+  // serialize them or the slower one can erase the newer cover or position
+  const p = (recentWriteQ.get(rec.k) || Promise.resolve()).then(async () => {
+    try {
+      // keyed by file identity, not name: same-name files must not overwrite
+      const old = (await idb.get(rec.k)) || (await idb.get(rec.name)) || {};
+      await idb.put(rec.k, { ...rec, title: rec.title || old.title || '',
+        thumb: thumb || (old.thumb instanceof Blob ? old.thumb : null), added: +old.added || rec.ts,
+        ...(old.hidden ? { hidden: true } : {}) });
+      if (rec.k !== rec.name && rec.name) await idb.del(rec.name);   // drop the legacy name-keyed entry
+    } catch { }
+  });
+  recentWriteQ.set(rec.k, p);
+  const done = () => { if (recentWriteQ.get(rec.k) === p) recentWriteQ.delete(rec.k); };
+  p.then(done, done);
+  return p;
 }
 export function savePos() {
   if (!fileKey) return;
@@ -63,8 +85,6 @@ export function clearRecentHandle() { recentHandle = null; }
 // folder queue: sibling archives in pick order, matched by handle name
 export function nextFileHandle(step) {
   if (!dirQueue.length) return null;
-  let i = dirIdx;
-  // a restored queue holds fresh handles, so the reopened recent matches by name
-  if (i < 0 && recentHandle) i = dirQueue.findIndex(h => h.name === recentHandle.name);
+  const i = dirQueueIndex();
   return i >= 0 ? dirQueue[i + step] || null : null;
 }
