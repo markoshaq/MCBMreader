@@ -41,7 +41,7 @@ Deploy the whole repo root together. `index.html` alone is not enough.
 - Lazy page decode through `createImageBitmap`; byte-aware LRU caches for blobs and decoded canvases, plus capped thumbnail previews. Scroll layout uses the same canvas LRU (larger cap) and batches width relayout per frame. Canvas budgets halve below 4 GB `deviceMemory`. JPEG EXIF orientation is folded into measured dimensions; oriented files crop after decode rather than relying on browser crop-rectangle ordering.
 - `localStorage` for settings (`mreader.cfg`) and per-file state (`mreader.pos.`, `mreader.rot.`, `mreader.dir.`, `mreader.bmk.`, `mreader.layout.`, `mreader.fit.`, `mreader.off.` for pairing shift, `mreader.crop.`, `mreader.zoom.`, `mreader.wtn.`). Per-file keys are only written when the book is reopenable: a real handle, or a `nohandle` record on browsers without the File System Access API. Opening a book reads them back into `S`, so the global default follows the last book, same as direction. Any new per-file key must also go in `forgetRecent` in `recents.js`.
 - Every new `S` key needs a default and a `normalizeSettings` entry. Presets snapshot all of `S` except `slideshow`/`preset`, so new keys ride along; old presets just lack them.
-- Panel sections live in `<details class="grp">` groups (Reading, Controls, Display, More). Open state is chrome, stored in `mreader.grp`, not in `S`.
+- Panel sections live in `<details class="grp">` groups (Reading, Controls, Display, Home, More). Open state is chrome, stored in `mreader.grp`, not in `S`.
 - Trim margins (`S.crop`): `decode.js` detects margins on a bounded decode and stores fractions per page (`crop:` idb keys, `{v:1,a:[...]}`). `rotatedDims` returns trimmed dims, so every layout picks it up. Toggling must go through `applyCrop` in `ui.js` (clears canvases, pairs, thumbs). Persisted `t:` thumbs stay full-page and get trimmed when shown.
 - `ensureAllDims` shows the `#idxbadge` "Indexing pages" counter after 300ms.
 - Folder queue: `book.js` tracks the open book's slot (`setDirPos`), falling back to a name match for queues restored at boot. `collectArchives` in `files.js` walks a picked directory and sorts by full relative path. The settings panel select shows queue paths and progress. Folder opening resumes the most recently read identifiable book. Books reach Continue reading only by being opened: a book writes its recent record (with cover) when it opens.
@@ -103,16 +103,6 @@ No AI slop. Specifically:
 - Commit messages: Conventional Commits (`<type>: imperative subject`, lowercase after the colon, ~72 chars; types feat/fix/refactor/docs/test/chore/ci/perf, no scope, body only for the why). No trailers, no boilerplate.
 - NEVER add AI attribution: no "Generated with", "Co-Authored-By", tool or model names, or bot identities in commits, tags, PRs, or code comments.
 
-<!-- antislop:start -->
-## antislop
-For UI, copy, people, mobile layout, or code comments work, read `~/.config/devin/skills/antislop/SKILL.md` (core) and then the skill for the task:
-- UI / visual: `~/.config/devin/skills/antislop-ui/SKILL.md`
-- Copy & text: `~/.config/devin/skills/antislop-copywriting/SKILL.md`
-- People: `~/.config/devin/skills/antislop-human/SKILL.md`
-- Mobile / responsive: `~/.config/devin/skills/antislop-layoutmobile/SKILL.md`
-- Code comments: `~/.config/devin/skills/antislop-code/SKILL.md`
-Before starting, follow the core's "Two Usage Modes" section in strict order: explicit session instruction first, then global preference, then ask. A session instruction always wins. For a resolved mode, say `antislop active: <mode> (session override).` or `antislop active: <mode> (global preference).` once before presenting findings or making edits, using the actual mode and source. Acknowledging the user's request without naming the source does not replace this notice.
-Only an explicit choice of antislop during or after selects a session mode. A request to review, audit, or avoid file edits does not select a mode; read the global preference in that case. Another skill's mode does not select antislop's mode.
-If the mode is unresolved, ask during/after and end the response; wait for the answer before any UI review, planning, or concept. For read-only tasks, put the active-mode notice only at the start of the final answer, never in progress messages. For editing tasks, announce before the first edit and omit it from the final answer.
-To update antislop later: download `antislop.md` again, or run `npx antislop-ai --update` if it was installed as skill folders.
-<!-- antislop:end -->
+## Skills
+
+For UI or visual work, read `~/.config/devin/skills/unslop/SKILL.md` first. For writing or copy edits, read `~/.config/devin/skills/no-ai-slop/SKILL.md`. Both are also listed as available skills.
