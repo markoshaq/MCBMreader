@@ -98,7 +98,7 @@ No AI slop. Specifically:
 
 ## Git
 
-- Repo: `github.com/markoshaq/MCBMreader` (private). The user deploys to GitHub Pages manually.
+- Repo: `github.com/markoshaq/MCBMreader`. The user deploys to GitHub Pages manually.
 - Commits happen automatically when work is done and verified (see global rules); never push, tag, or open PRs unless explicitly asked.
 - Commit messages: Conventional Commits (`<type>: imperative subject`, lowercase after the colon, ~72 chars; types feat/fix/refactor/docs/test/chore/ci/perf, no scope, body only for the why). No trailers, no boilerplate.
 - NEVER add AI attribution: no "Generated with", "Co-Authored-By", tool or model names, or bot identities in commits, tags, PRs, or code comments.
