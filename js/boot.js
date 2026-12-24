@@ -23,3 +23,7 @@ try {
     if (Number.isFinite(st)) r2.setProperty('--welsat', String(Math.min(150, Math.max(0, st)) / 100));
   }
 } catch { }
+
+// iOS Safari pinch on the chrome zooms the whole page; the reader owns pinch
+for (const ev of ['gesturestart', 'gesturechange'])
+  document.addEventListener(ev, e => e.preventDefault(), { passive: false });
