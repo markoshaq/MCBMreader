@@ -404,6 +404,7 @@ body.hasfile #welcome { display: none }
   .libcard img, .libcard .libph, .libcard .t { transition: none }
 }
 #welcome h1 { font-size: clamp(26px, 4vw, 34px); font-weight: 600; letter-spacing: -.02em }
+#welcome h1 .h1sub { color: var(--dim); font-size: .5em; font-weight: 400; letter-spacing: 0 }
 .wel .fullname { color: var(--dim); font-size: 13px; margin-top: 4px }
 .wel .tag { color: var(--dim); font-size: 13px; margin: 10px 0 20px }
 .wel-actions { display: flex; gap: 8px; align-items: stretch; flex-wrap: nowrap }
@@ -435,6 +436,7 @@ html[data-theme=light] .themebtn .ic-sun { display: block }
 .upsell a { color: var(--acc); text-decoration-color: var(--acc); text-underline-offset: 2px }
 html[data-theme=light] .upsell a { color: var(--fg) }
 .upsell a:hover { text-decoration: underline }
+.upsell + .upsell { margin-top: 6px }
 a { color: var(--acc) }
 
 #toast {
