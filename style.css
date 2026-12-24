@@ -436,7 +436,6 @@ html[data-theme=light] .themebtn .ic-sun { display: block }
 .upsell a { color: var(--acc); text-decoration-color: var(--acc); text-underline-offset: 2px }
 html[data-theme=light] .upsell a { color: var(--fg) }
 .upsell a:hover { text-decoration: underline }
-.upsell + .upsell { margin-top: 6px }
 a { color: var(--acc) }
 
 #toast {
