@@ -44,6 +44,9 @@ actions.closeFile = closeFile; actions.pickFile = pickFile; actions.pickFolder =
 actions.repickRecent = repickRecent;
 
 let openSeq = 0;
+// session-only File copies so nohandle recents reopen without a re-pick;
+// the file input stays the fallback after a reload
+const fileCache = new Map();
 const LAYOUTS = ['single', 'double', 'flow'], FITS = ['contain', 'width', 'height', 'orig'];
 
 async function makeCoverThumb(fk) {
@@ -82,8 +85,10 @@ export async function openFile(file, h = null, opts = {}) {
     clearBookState();
     // size+mtime keeps same-name files and replaced versions from colliding;
     // remote and shared opens pass a stable key because File.lastModified is now
-    setBook(arc, arc.names, opts.fk || `${file.name}:${file.size}:${file.lastModified}`,
-      arc.comicTitle || null, arc.comicInfo, file);
+    const fk = opts.fk || `${file.name}:${file.size}:${file.lastModified}`;
+    setBook(arc, arc.names, fk, arc.comicTitle || null, arc.comicInfo, file);
+    if (fileCache.size >= 8) fileCache.delete(fileCache.keys().next().value);
+    fileCache.set(fk, file);
     setDirPos(opts.qitem || h);
     titleEl.textContent = comicTitle || niceTitle(file.name);
     titleEl.title = file.name;
@@ -195,7 +200,15 @@ export async function pickFile() {
 
 // a recent without a stored handle re-picks through a plain file input; a
 // matching fileKey restores all per-file state on the normal open path
-export function repickRecent(it) {
+export async function repickRecent(it) {
+  const cached = it.fk && fileCache.get(it.fk);
+  if (cached && `${cached.name}:${cached.size}:${cached.lastModified}` === it.fk) {
+    try {
+      await cached.slice(0, 1).arrayBuffer();
+      openFile(cached, null, { fk: it.fk });
+      return;
+    } catch { fileCache.delete(it.fk); }
+  }
   const inp = document.createElement('input');
   inp.type = 'file';
   inp.accept = $('filepick').accept;
