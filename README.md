@@ -101,25 +101,25 @@ Use continuous scroll for vertical reading.
 
 ## MCBMupscaler
 
-[MCBMupscaler](https://github.com/markoshaq/mangaupscale) is the
+[MCBMupscaler](https://github.com/markoshaq/MCBMupscaler) is the
 companion command-line project for low-resolution scans. It upscales every
 page of a comic archive 4x with the IllustrationJaNai V3 detail model and
 writes a new `.cbz` next to each input archive. It accepts `.cbz`,
-`.zip`, `.cbr`, `.rar`, `.cb7`, `.7z`, `.cbt`, `.tar`, and `.gz`.
+`.zip`, `.cbr`, `.rar`, `.cb7`, `.7z`, `.cbt`, `.tar`, `.gz`, and `.tgz`.
 
 ```text
 book.cbz -> MCBMupscaler -> book.4x.cbz -> MCBMreader
 ```
 
 ```bash
-mangaupscale book.cbz
+mcbmupscaler book.cbz
 # creates book.4x.cbz
 ```
 
-It can use CUDA, ROCm, Intel XPU, Apple Silicon MPS, DirectML, or the
-CPU. Interrupted jobs resume from staged pages, finished books are
-skipped on rerun, PNG pages stay lossless by default, and files such as
-`ComicInfo.xml` pass through unchanged.
+It can use CUDA, ROCm, Intel XPU, Apple Silicon MPS, DirectML on
+Windows, or the CPU. Interrupted jobs resume from staged pages, finished
+books are skipped on rerun, PNG pages stay lossless by default, and files
+such as `ComicInfo.xml` pass through unchanged.
 
 ## Privacy and offline use
 
