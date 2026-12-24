@@ -3,7 +3,7 @@
   --fg: #d8d8d8;
   --dim: #8a8a8a;
   --panel: rgba(20,20,20,.82);
-  --acc: #6ab0ff;
+  --acc: #ef4444;
   --onacc: #000;
   --line: #6e6e6e;
   --cardbg: #181818;
@@ -24,7 +24,7 @@ body {
 :focus:not(:focus-visible) { outline: none }
 :focus-visible { outline: 2px solid var(--acc); outline-offset: 1px }
 html[data-theme=light] {
-  --fg:#222; --dim:#555; --panel:rgba(245,245,245,.85); --acc:#1668ba; --onacc:#fff;
+  --fg:#222; --dim:#555; --panel:rgba(245,245,245,.85); --acc:#dc2626; --onacc:#fff;
   --line:#888; --cardbg:#f5f5f5; --danger:#c92a2a; --ondanger:#fff;
   --scrim: rgba(255,255,255,.6);
   --welbg: #ececec;

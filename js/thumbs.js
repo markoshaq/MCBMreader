@@ -73,7 +73,7 @@ function paintTicks() {
     ctx.fillRect(Math.round(tx(i)) - .5, 1, 1, 6);
   ctx.fillRect(2, 0, 3, 8);
   ctx.fillRect(w - 5, 0, 3, 8);
-  ctx.fillStyle = cs.getPropertyValue('--acc').trim() || '#6ab0ff';
+  ctx.fillStyle = cs.getPropertyValue('--acc').trim() || '#ef4444';
   for (const p of bmarks) {
     if (p >= n) continue;
     ctx.fillRect(tx(p) - 1.5, 0, 3, 8);
