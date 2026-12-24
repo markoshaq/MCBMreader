@@ -8,16 +8,16 @@ def test_single_layout_keyboard_navigation(t):
     t.page.keyboard.press('PageUp')
     t.wait_idx(0)
 
-    assert t.state()['settings']['dir'] == 'rtl'
-    t.page.keyboard.press('ArrowLeft')
-    t.wait_idx(1)
+    assert t.state()['settings']['dir'] == 'ltr'
     t.page.keyboard.press('ArrowRight')
+    t.wait_idx(1)
+    t.page.keyboard.press('ArrowLeft')
     t.wait_idx(0)
 
-    t.click_seg('dir', 'ltr')
-    t.page.keyboard.press('ArrowRight')
-    t.wait_idx(1)
+    t.click_seg('dir', 'rtl')
     t.page.keyboard.press('ArrowLeft')
+    t.wait_idx(1)
+    t.page.keyboard.press('ArrowRight')
     t.wait_idx(0)
 
 

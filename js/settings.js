@@ -8,7 +8,7 @@ import { $, ls } from './util.js';
 let savedCfg = {};
 try { savedCfg = JSON.parse(ls.get('mreader.cfg', '{}')) || {}; } catch { }
 const DEFAULTS = {
-  fit: 'contain', layout: 'single', dir: 'rtl', wheel: 'zoom',
+  fit: 'contain', layout: 'single', dir: 'ltr', wheel: 'page',
   bg: 'black', cover: 'yes', anim: 'on', animspeed: 'normal', keepzoom: 'reset',
   dim: 100, contrast: 100, floww: 96, flowgap: 'gap', flowsb: 'on', slideshow: '0', preset: '',
   prog: 'on', sat: 100, tapzone: 'normal', pairshift: 'off', crop: 'off',
@@ -29,8 +29,8 @@ export function normalizeSettings() {
   for (const [k, vs, d] of [
     ['fit', ['contain', 'width', 'height', 'orig'], 'contain'],
     ['layout', ['single', 'double', 'flow'], 'single'],
-    ['dir', ['ltr', 'rtl'], 'rtl'],
-    ['wheel', ['zoom', 'page'], 'zoom'],
+    ['dir', ['ltr', 'rtl'], 'ltr'],
+    ['wheel', ['zoom', 'page'], 'page'],
     ['bg', ['black', 'dark', 'white'], 'black'],
     ['cover', ['yes', 'no'], 'yes'],
     ['anim', ['on', 'off'], 'on'],

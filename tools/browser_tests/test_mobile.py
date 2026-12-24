@@ -25,8 +25,8 @@ def test_mobile_viewport_smoke(t):
     assert hud
     assert all(r['left'] >= -1 and r['right'] <= 391 for r in hud), hud
 
-    assert t.state()['settings']['dir'] == 'rtl'
-    t.page.touchscreen.tap(18, 430)
+    assert t.state()['settings']['dir'] == 'ltr'
+    t.page.touchscreen.tap(372, 430)
     t.wait_idx(1, timeout=4000)
 
     t.click_seg('layout', 'flow')

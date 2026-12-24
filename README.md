@@ -26,11 +26,12 @@ It opens `.cbz`, `.cbr`, `.cb7`, `.cbt`, `.zip`, `.rar`, `.7z`, `.tar`,
 
 - Use single page, two-page spread, or continuous scroll.
 - Fit the screen, width, height, or original size.
-- Zoom with the mouse wheel or pinch. Pan by dragging. Double click or
+- Zoom with ctrl + wheel or pinch. Pan by dragging. Double click or
   double tap to zoom in and back out.
 - Read left to right or right to left. The direction is remembered per
   book, so manga stays RTL.
-- Press the arrow keys or click the page edges to turn pages.
+- Press the arrow keys, scroll the mouse wheel, or click the page edges
+  to turn pages.
 
 ## More control
 

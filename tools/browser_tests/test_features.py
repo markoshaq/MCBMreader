@@ -29,6 +29,11 @@ def test_comicinfo_manga_direction_hint(t):
             .map(tr => [...tr.children].map(td => td.textContent)))"""
     )
     assert rows.get('Manga') == 'No'
+    t.page.keyboard.press('Escape')
+    t.wait_until_gone('#info.on')
+
+    t.open_fixture_file('W_rtl.cbz', 4)
+    assert t.state()['settings']['dir'] == 'rtl'
 
 
 def test_encrypted_pdf_password_flow(t):
@@ -155,7 +160,7 @@ def test_keyboard_routes_overlays_menus_and_ranges(t):
     t.page.keyboard.press('Escape')
     t.wait_until_gone('#panel.on')
 
-    t.page.keyboard.press('ArrowLeft')   # default direction is rtl: left is forward
+    t.page.keyboard.press('ArrowRight')   # default direction is ltr: right is forward
     t.wait_idx(1)
 
 

@@ -52,6 +52,11 @@ COMICINFO_LTR = """<?xml version="1.0"?>
   <Series>Direction Fixture</Series><Title>Lefty</Title><Manga>No</Manga>
 </ComicInfo>"""
 
+COMICINFO_RTL = """<?xml version="1.0"?>
+<ComicInfo>
+  <Series>Direction Fixture</Series><Title>Righty</Title><Manga>Yes</Manga>
+</ComicInfo>"""
+
 
 def sizes_for(n):
     """Cycle through portrait, a slightly wider portrait, a landscape spread, and odd shapes."""
@@ -300,6 +305,7 @@ def main():
     write_cbz(os.path.join(OUT, 'E_01.cbz'), 6)
     write_cbz(os.path.join(OUT, 'F_02.cbz'), 6)
     write_cbz(os.path.join(OUT, 'V_ltr.cbz'), 4, info=COMICINFO_LTR)
+    write_cbz(os.path.join(OUT, 'W_rtl.cbz'), 4, info=COMICINFO_RTL)
     write_margin_book(os.path.join(OUT, 'G_margins.cbz'))
     write_exif_book(os.path.join(OUT, 'Z_exif.cbz'))
     write_spread_book(os.path.join(OUT, 'H_spreads.cbz'))
