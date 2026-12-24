@@ -576,7 +576,7 @@ let idleTimer = 0, flashTimer = 0, flashUntil = 0, lastY = -1;
 
 // on phones the page controls leave the top bar for the bottom bar, within
 // thumb reach; same elements either way, so no sync logic duplicates
-const pagenavEl = $('pagenav'), mqNav = matchMedia('(max-width: 700px)');
+const pagenavEl = $('pagenav'), mqNav = matchMedia('(max-width: 700px), (pointer: coarse) and (max-height: 500px)');
 function placePagenav() {
   const top = !mqNav.matches;
   if (top) {
