@@ -9,9 +9,7 @@ It reads `.cbz`, `.cbr`, `.cb7`, `.cbt`, `.zip`, `.rar`, `.7z`, `.tar`,
 `.pdf`, and image-based `.epub` files. It works offline after the first
 load, can install as an app, and supports keyboard, mouse, and touch.
 
-![MCBMreader showing a two-page spread with generated demo pages](screenshot.png)
-
-*The screenshots use generated demo pages, not scanned comic artwork.*
+![MCBMreader open on a comic page](screenshot.png)
 
 Folder queues, a continue-reading shelf, spread pairing, webtoon mode,
 margin trimming, bookmarks, and per-book reading state are built in. Local
@@ -91,8 +89,6 @@ per file. Recent books show covers and progress, and resume where you
 stopped. Reader settings are saved per browser, and you can save groups
 of reader settings as presets.
 
-![The MCBMreader home screen with a generated continue-reading shelf](screenshot-home.png)
-
 The home screen can use your own backdrop image, color, brightness, and
 saturation. Dark and light themes are separate from the reading
 background. Hidden books can be restored from the settings panel.
@@ -102,10 +98,6 @@ background. Hidden books can be restored from the settings panel.
 Buttons and panels adjust to phones and tablets. Tap the edges to turn
 pages, pinch to zoom, drag to pan, and press and hold for the magnifier.
 Use continuous scroll for vertical reading.
-
-<p align="center">
-  <img src="screenshot-mobile.png" width="320" alt="MCBMreader continuous scroll on a phone with generated demo pages">
-</p>
 
 ## MCBMupscaler
 
