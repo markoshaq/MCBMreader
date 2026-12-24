@@ -385,7 +385,7 @@ function openHelp() {
   $('help').classList.add('on');
   $('btnHelp').setAttribute('aria-expanded', 'true');
   modalInert(true);
-  $('btnHelpX').focus();
+  $('btnHelpX').focus({ preventScroll: true });
 }
 function closeHelp() {
   if (!$('help').classList.contains('on')) return;
@@ -480,7 +480,7 @@ function openInfo() {
   infoEl.classList.add('on');
   $('btnInfo').setAttribute('aria-expanded', 'true');
   modalInert(true);
-  $('btnInfoX').focus();
+  $('btnInfoX').focus({ preventScroll: true });
 }
 export function closeInfo() {
   if (!infoEl.classList.contains('on')) return;
