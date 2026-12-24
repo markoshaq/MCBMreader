@@ -217,6 +217,33 @@ def test_nohandle_recent_repick_restores_state(t):
         os.remove(renamed)
 
 
+def test_nohandle_recent_reopens_from_session_cache(t):
+    t.goto('/test-nofsa.html')
+    t.open_fixture_raw('A_mixed.cbz', 12)
+    t.page.evaluate(
+        """async () => {
+            await window.__reader.writeRecent();
+            const files = await import('/js/files.js');
+            files.closeFile();
+        }"""
+    )
+    t.page.wait_for_selector('#recents.on .libcard')
+    chooser = []
+    t.page.on('filechooser', lambda fc: chooser.append(fc))
+    t.page.click('#recents.on .libcard')
+    t.wait_pages(12)
+    t.page.wait_for_timeout(300)
+    assert not chooser, 'file picker should not open for a cached recent'
+
+
+def test_open_button_skips_menu_without_folder_support(t):
+    t.goto('/test-nofsa.html')
+    with t.page.expect_file_chooser():
+        t.page.click('#btnWelcomeOpen')
+    t.page.wait_for_timeout(200)
+    assert not t.page.evaluate("() => document.getElementById('openmenu').classList.contains('on')")
+
+
 def remote_src(name, marker):
     return '/?src=' + quote('test-fixtures/' + name + '?mark=' + marker, safe='/')
 
