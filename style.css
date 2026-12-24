@@ -575,16 +575,18 @@ html[data-theme=light] .libcard:focus-visible img, html[data-theme=light] .libca
      moves #pagenav there, same elements, nothing duplicated */
   #slidebox { display: none }
   #hudbot #pagenav {
-    position: static; transform: none; margin-left: auto;
+    position: static; transform: none; margin-left: auto; order: 1;
     display: grid; grid-template-columns: repeat(4, auto); gap: 0 4px;
   }
-  #hudbot #pglabel { order: -1; grid-column: 1 / -1; text-align: right; width: 100% }
-  #hudbot #btnBack { order: 1 }
-  #hudbot #btnGrid { order: 2 }
-  #hudbot #btnPrev { order: 3 }
-  #hudbot #btnNext { order: 4 }
-  /* the thumb cluster makes the bottom bar taller; transient badges
-     must sit above it instead of inside it */
-  #zoombadge, #idxbadge { bottom: calc(118px + env(safe-area-inset-bottom)) }
-  #toast { bottom: calc(126px + env(safe-area-inset-bottom)) }
+  #hudbot #btnPrev { order: 1 }
+  #hudbot #pglabel { order: 2; text-align: center }
+  #hudbot #btnNext { order: 3 }
+  #hudbot #btnBack { order: 4 }
+  /* grid leaves the nav row for the bottom-left corner; fullscreen takes
+     the right end of the bar */
+  #hudbot #btnGrid { position: absolute; left: 10px; bottom: max(8px, env(safe-area-inset-bottom)) }
+  #hudbot #btnFs { order: 2 }
+  /* the bar is one row now; transient badges sit just above it */
+  #zoombadge, #idxbadge { bottom: calc(68px + env(safe-area-inset-bottom)) }
+  #toast { bottom: calc(76px + env(safe-area-inset-bottom)) }
 }
