@@ -353,7 +353,7 @@ def test_canvas_cache_stays_under_byte_cap(t):
 def test_loupe_decodes_source_at_higher_resolution(t):
     t.open_fixture('A_mixed.cbz', 12)
     t.page.wait_for_function(
-        "() => document.querySelector('#stage canvas.page').width > 300",
+        "() => { const c = document.querySelector('#stage canvas.page'); return !!c && c.width > 300; }",
         timeout=20000,
     )
     first = t.page.evaluate(
