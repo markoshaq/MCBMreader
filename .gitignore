@@ -11,3 +11,5 @@ __pycache__/
 *.7z
 *.tar
 *.pdf
+.venv/
+tools/browser_tests/.cdn-cache/

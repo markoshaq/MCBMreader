@@ -1,0 +1,555 @@
+import base64
+import os
+import shutil
+import zipfile
+from urllib.parse import quote
+
+
+def test_epub_spine_order_and_direction(t):
+    t.open_fixture_file('R_spine.epub', 3)
+    names = t.page.evaluate("() => window.__reader.pages")
+    assert names == [
+        'OEBPS/img/p 001.jpg',
+        'OEBPS/img/p 002.jpg',
+        'OEBPS/img/p 003.jpg',
+    ], names
+    st = t.state()
+    assert st['title'] == 'Fixture Epub'
+    assert st['settings']['dir'] == 'ltr'
+    t.wait_painted()
+
+
+def test_comicinfo_manga_direction_hint(t):
+    t.open_fixture_file('V_ltr.cbz', 4)
+    assert t.state()['settings']['dir'] == 'ltr'
+    t.page.click('#btnInfo')
+    t.page.wait_for_selector('#info.on')
+    rows = t.page.evaluate(
+        """() => Object.fromEntries([...document.querySelectorAll('#infotable tr')]
+            .map(tr => [...tr.children].map(td => td.textContent)))"""
+    )
+    assert rows.get('Manga') == 'No'
+
+
+def test_encrypted_pdf_password_flow(t):
+    t.goto('/')
+
+    t.open_fixture_file('Q_encrypted.pdf', await_open=False)
+    t.page.wait_for_selector('#ask.on')
+    t.page.click('#askcancel')
+    t.wait_until_gone('#ask.on')
+    t.wait_toast('Password required')
+    t.wait_no_book()
+
+    t.open_fixture_file('Q_encrypted.pdf', await_open=False)
+    t.page.wait_for_selector('#ask.on')
+    t.page.fill('#askinput', 'wrong-pass')
+    t.page.click('#askok')
+    t.page.wait_for_function(
+        "() => document.getElementById('ask').classList.contains('on') && document.getElementById('askhint').textContent.includes('Wrong password')"
+    )
+    t.page.fill('#askinput', 'test1234')
+    t.page.click('#askok')
+    t.wait_pages(3, timeout=30000)
+    t.wait_painted(timeout=20000)
+
+
+def test_reject_truncated_zip(t):
+    t.goto('/')
+    t.open_fixture_file('S_truncated.cbz', await_open=True)
+    t.wait_toast('Not a zip archive')
+    t.wait_no_book()
+
+
+def test_reject_corrupt_central_directory(t):
+    t.goto('/')
+    t.open_fixture_file('T_corrupt_cd.cbz', await_open=True)
+    t.page.wait_for_function(
+        "() => document.getElementById('toast').classList.contains('on') && /zip|archive/i.test(document.getElementById('toast').textContent)"
+    )
+    t.wait_no_book()
+
+
+def test_service_worker_cache_scope(t):
+    t.goto('/')
+    t.wait_sw()
+    t.open_fixture('A_mixed.cbz', 12)
+    keys = t.page.evaluate(
+        """async () => {
+            const out = [];
+            for (const name of await caches.keys()) {
+                if (!name.startsWith('mreader-') || name === 'mreader-share') continue;
+                const c = await caches.open(name);
+                for (const r of await c.keys()) out.push(r.url);
+            }
+            return out;
+        }"""
+    )
+    assert keys, 'service worker shell cache is empty'
+    assert not any('test-fixtures' in u for u in keys), keys
+    assert any('/vendor/pdfjs/pdf.min.mjs' in u for u in keys), keys
+    assert any('/vendor/pdfjs/cmaps/UniJIS-UTF8-H.bcmap' in u for u in keys), keys
+    assert any('/vendor/pdfjs/standard_fonts/LiberationSans-Regular.ttf' in u for u in keys), keys
+    assert any('/vendor/libarchive/libarchive.wasm' in u for u in keys), keys
+
+
+def test_vendored_pdf_and_libarchive_open_offline(t):
+    t.goto('/')
+    t.wait_sw()
+    t.context.set_offline(True)
+    try:
+        t.open_fixture_file('O_basic.pdf', 3)
+        t.wait_painted()
+        t.page.keyboard.press('q')
+        t.wait_no_book()
+        t.open_fixture_file('P_basic.cbt', 4)
+        t.wait_painted()
+    finally:
+        t.context.set_offline(False)
+
+
+def test_keyboard_routes_overlays_menus_and_ranges(t):
+    t.open_fixture('A_mixed.cbz', 12)
+
+    t.page.keyboard.press('t')
+    t.page.wait_for_selector('#grid.on')
+    assert t.page.evaluate("() => document.getElementById('viewport').inert")
+    assert 'Page 1' in t.page.evaluate("() => document.activeElement.textContent")
+    t.page.keyboard.press('ArrowRight')
+    assert 'Page 2' in t.page.evaluate("() => document.activeElement.textContent")
+    assert t.state()['idx'] == 0
+    t.page.keyboard.press('Escape')
+    t.wait_until_gone('#grid.on')
+    assert not t.page.evaluate("() => document.getElementById('viewport').inert")
+
+    t.page.keyboard.press('i')
+    t.page.wait_for_selector('#info.on')
+    t.page.keyboard.press('ArrowLeft')
+    assert t.state()['idx'] == 0
+    t.page.keyboard.press('Escape')
+    t.wait_until_gone('#info.on')
+
+    t.page.keyboard.press('?')
+    t.page.wait_for_selector('#help.on')
+    t.page.keyboard.press('ArrowLeft')
+    assert t.state()['idx'] == 0
+    t.page.keyboard.press('Escape')
+    t.wait_until_gone('#help.on')
+
+    t.page.click('#btnOpenMenu')
+    t.page.wait_for_selector('#openmenu.on')
+    first = t.page.evaluate("() => document.activeElement && document.activeElement.textContent")
+    t.page.keyboard.press('ArrowDown')
+    second = t.page.evaluate("() => document.activeElement && document.activeElement.textContent")
+    assert first and second and second != first
+    t.page.keyboard.press('Escape')
+    t.wait_until_gone('#openmenu.on')
+    assert t.state()['idx'] == 0
+
+    t.page.keyboard.press('s')
+    t.page.wait_for_selector('#panel.on')
+    t.page.evaluate("() => document.getElementById('dimslider').focus()")
+    t.page.keyboard.press('ArrowLeft')
+    assert t.state()['idx'] == 0
+    t.wait_setting('dim', '95')
+    t.page.keyboard.press('Escape')
+    t.wait_until_gone('#panel.on')
+
+    t.page.keyboard.press('ArrowLeft')   # default direction is rtl: left is forward
+    t.wait_idx(1)
+
+
+def test_share_target_opens_shared_file(t):
+    t.goto('/')
+    t.wait_sw()
+    t.page.evaluate(
+        """() => {
+            const form = document.createElement('form');
+            form.method = 'post';
+            form.action = '/share';
+            form.id = 'sharetestform';
+            form.enctype = 'multipart/form-data';
+            const input = document.createElement('input');
+            input.type = 'file';
+            input.name = 'file';
+            input.id = 'sharetestinput';
+            form.appendChild(input);
+            document.body.appendChild(form);
+        }"""
+    )
+    t.page.set_input_files('#sharetestinput', t.fixture_path('A_mixed.cbz'))
+    t.page.evaluate("() => document.getElementById('sharetestform').submit()")
+    t.wait_pages(12, timeout=30000)
+    t.wait_painted()
+    assert t.page.evaluate(
+        "async () => (await (await caches.open('mreader-share')).keys()).length"
+    ) == 0
+
+
+def test_nohandle_recent_repick_restores_state(t):
+    t.goto('/test-nofsa.html')
+    assert t.page.evaluate("() => !('showOpenFilePicker' in window)")
+    t.open_fixture_raw('A_mixed.cbz', 12)
+    t.page.click('#pglabel')
+    t.page.wait_for_selector('#ask.on')
+    t.page.fill('#askinput', '4')
+    t.page.click('#askok')
+    t.wait_idx(3)
+    t.page.evaluate("() => window.__reader.writeRecent()")
+
+    t.page.reload(wait_until='domcontentloaded')
+    t.page.wait_for_function("() => !!window.__reader")
+    t.page.wait_for_selector('#recents.on .libcard')
+    renamed = t.fixture_path('renamed_copy.cbz')
+    shutil.copy2(t.fixture_path('A_mixed.cbz'), renamed)
+    try:
+        with t.page.expect_file_chooser() as fc_info:
+            t.page.click('#recents.on .libcard')
+        fc_info.value.set_files(renamed)
+        t.wait_pages(12)
+        t.wait_idx(3)
+    finally:
+        os.remove(renamed)
+
+
+def remote_src(name, marker):
+    return '/?src=' + quote('test-fixtures/' + name + '?mark=' + marker, safe='/')
+
+
+def test_remote_keys_include_query(t):
+    t.goto(remote_src('A_mixed.cbz', 'one'))
+    t.wait_pages(12)
+    t.page.click('#pglabel')
+    t.page.wait_for_selector('#ask.on')
+    t.page.fill('#askinput', '4')
+    t.page.click('#askok')
+    t.wait_idx(3)
+    t.page.wait_for_function(
+        "() => Object.keys(localStorage).some(k => k.startsWith('mreader.pos.remote:') && localStorage.getItem(k) === '3')"
+    )
+    assert not t.page.evaluate(
+        "() => Object.keys(localStorage).some(k => k.includes('mark=one'))"
+    )
+
+    t.goto(remote_src('A_mixed.cbz', 'two'))
+    t.wait_pages(12)
+    assert t.state()['idx'] == 0
+
+    t.goto(remote_src('A_mixed.cbz', 'one'))
+    t.wait_pages(12)
+    t.wait_idx(3)
+
+
+def test_remote_recent_repick_matches_bytes(t):
+    t.goto(remote_src('A_mixed.cbz', 'one'))
+    t.wait_pages(12)
+    t.page.click('#pglabel')
+    t.page.wait_for_selector('#ask.on')
+    t.page.fill('#askinput', '4')
+    t.page.click('#askok')
+    t.wait_idx(3)
+    t.page.evaluate("() => window.__reader.writeRecent()")
+
+    t.goto('/')
+    t.page.wait_for_selector('#recents.on .libcard')
+    with t.page.expect_file_chooser() as fc_info:
+        t.page.click('#recents.on .libcard')
+    fc_info.value.set_files(t.fixture_path('A_mixed.cbz'))
+    t.wait_pages(12)
+    t.wait_idx(3)
+    assert not t.page.evaluate(
+        "() => Object.keys(localStorage).some(k => k.includes('mark=one'))"
+    )
+
+
+def aspect_rows(t):
+    return t.page.evaluate(
+        """async () => {
+            const d = await import('/js/decode.js');
+            const l = await import('/js/layout.js');
+            return [0, 1, 3, 4].map(i => {
+                const rd = d.rotatedDims(i), bd = l.bookDims(i);
+                return { i, src: rd.w / rd.h, out: bd.w / bd.h, cell: l.bookCW / l.bookH };
+            });
+        }"""
+    )
+
+
+def test_page_shape_original_and_uniform(t):
+    t.open_fixture('A_mixed.cbz', 12)
+    t.click_seg('layout', 'double')
+    t.ensure_all_dims()
+    t.page.wait_for_function("async () => { const l = await import('/js/layout.js'); return !!l.pairs; }")
+    original = aspect_rows(t)
+    for row in original:
+        assert abs(row['out'] - row['src']) < .0001, row
+
+    t.click_seg('stretch', 'on')
+    uniform = aspect_rows(t)
+    changed = [r for r in uniform if abs(r['out'] - r['src']) > .001]
+    assert changed, uniform
+    for row in changed:
+        assert abs(row['out'] - row['cell']) < .0001, row
+
+
+def test_trim_margins_changes_dimensions_and_paints(t):
+    t.open_fixture('G_margins.cbz', 6)
+    t.ensure_dims(0)
+    before = t.rotated_dims(0)
+    before_ratio = before['w'] / before['h']
+
+    t.click_seg('crop', 'on')
+    crop = t.page.evaluate(
+        """async () => {
+            const d = await import('/js/decode.js');
+            await d.ensureCrop(0);
+            return { crop: await d.ensureCrop(0), dims: { ...d.rotatedDims(0) } };
+        }"""
+    )
+    assert crop['crop']['l'] > .05, crop
+    assert crop['crop']['t'] > .04, crop
+    ratio = crop['dims']['w'] / crop['dims']['h']
+    assert .55 < ratio < before_ratio - .03, (before_ratio, ratio, crop)
+
+    t.wait_painted(timeout=20000)
+    pixels = t.page.evaluate(
+        """() => {
+            const cv = document.querySelector('#stage canvas.page');
+            const scratch = document.createElement('canvas');
+            scratch.width = cv.width; scratch.height = cv.height;
+            const g = scratch.getContext('2d');
+            g.drawImage(cv, 0, 0);
+            const px = g.getImageData(Math.min(10, cv.width - 1), cv.height >> 1, 1, 1).data;
+            return { ratio: cv.width / cv.height, px: [...px] };
+        }"""
+    )
+    assert .55 < pixels['ratio'] < .75, pixels
+    assert not all(v > 220 for v in pixels['px'][:3]), pixels
+
+
+def test_canvas_cache_stays_under_byte_cap(t):
+    t.open_fixture('X_large.cbz', 6)
+    stats = t.page.evaluate(
+        """async () => {
+            const d = await import('/js/decode.js');
+            await d.ensureAllDims();
+            for (const i of [0, 1, 2, 3, 4, 5]) await d.renderPage(i, 3000);
+            let bytes = 0;
+            for (const rec of d.cvCache.values())
+                for (const cv of rec.cvs || [rec.cv]) bytes += cv.width * cv.height * 4;
+            const scale = ((navigator.deviceMemory || 4) < 4 ? .5 : 1);
+            return { entries: d.cvCache.size, bytes, cap: 80 * 1024 * 1024 * scale };
+        }"""
+    )
+    assert stats['bytes'] <= stats['cap'], stats
+    assert stats['entries'] < 6, stats
+
+
+def test_loupe_decodes_source_at_higher_resolution(t):
+    t.open_fixture('A_mixed.cbz', 12)
+    t.page.wait_for_function(
+        "() => document.querySelector('#stage canvas.page').width > 300",
+        timeout=20000,
+    )
+    first = t.page.evaluate(
+        "async () => (await import('/js/decode.js')).cvCache.get(0).bmpW"
+    )
+    t.page.mouse.move(640, 425)
+    t.page.keyboard.press('l')
+    t.page.wait_for_selector('#loupe.on')
+
+    def sharper():
+        widths = t.page.evaluate("() => window.__reader.loupeHiResWidths()")
+        return max(widths) if widths and max(widths) > first * 1.1 else None
+
+    improved = t.wait_for(sharper, timeout=10, message='loupe did not decode a sharper page')
+    assert improved > first
+
+
+def test_save_original_page_bytes(t):
+    t.open_fixture_file('A_mixed.cbz', 12)
+    t.page.keyboard.press('s')
+    t.page.wait_for_selector('#panel.on')
+    with t.page.expect_download() as dl_info:
+        t.page.click('#btnSaveOrig')
+    download = dl_info.value
+    assert download.suggested_filename.endswith('.jpg')
+    got = open(download.path(), 'rb').read()
+    with zipfile.ZipFile(t.fixture_path('A_mixed.cbz')) as z:
+        want = z.read('pages/000.jpg')
+    assert got == want
+
+
+def queue_item_data(name):
+    with open(os.path.join(os.path.dirname(__file__), '..', '..', 'test-fixtures', name), 'rb') as f:
+        return base64.b64encode(f.read()).decode('ascii')
+
+
+def test_queue_sorts_full_paths(t):
+    t.goto('/')
+    b64 = queue_item_data('A_mixed.cbz')
+    t.page.evaluate(
+        """async b64 => {
+            const s = atob(b64);
+            const bytes = new Uint8Array(s.length);
+            for (let i = 0; i < s.length; i++) bytes[i] = s.charCodeAt(i);
+            const mk = (name, path) => {
+                const file = new File([bytes], name, { type: 'application/octet-stream' });
+                return { h: { name, loose: true, getFile: async () => file }, path };
+            };
+            const files = await import('/js/files.js');
+            files.openQueue([
+                mk('01_z.cbz', 'z/01_z.cbz'),
+                mk('02_a.cbz', 'a/02_a.cbz'),
+            ]);
+        }""",
+        b64,
+    )
+    t.wait_pages(12)
+    t.page.wait_for_function(
+        "() => document.getElementById('queueselect').options.length === 2"
+    )
+    opts = t.page.eval_on_selector_all('#queueselect option', 'els => els.map(el => el.textContent)')
+    assert opts[0].endswith('a/02_a.cbz'), opts
+    assert opts[1].endswith('z/01_z.cbz'), opts
+    assert t.page.eval_on_selector('#queueselect', 'el => el.value') == '0'
+    before = t.page.eval_on_selector('#title', 'el => el.title')
+    t.page.keyboard.press('s')
+    t.page.wait_for_selector('#panel.on')
+    t.page.select_option('#queueselect', '1')
+    t.page.wait_for_function(
+        "before => document.getElementById('title').title !== before",
+        arg=before,
+        timeout=30000,
+    )
+    after = t.page.eval_on_selector('#title', 'el => el.title')
+    assert after != before
+
+
+def test_folder_queue_resumes_recent_book(t):
+    t.goto('/')
+    data = {
+        'a/01_alpha.cbz': queue_item_data('A_mixed.cbz'),
+        'z/02_beta.cbz': queue_item_data('B_even.cbz'),
+    }
+    t.page.evaluate(
+        """async data => {
+            const mk = path => {
+                const s = atob(data[path]);
+                const bytes = new Uint8Array(s.length);
+                for (let i = 0; i < s.length; i++) bytes[i] = s.charCodeAt(i);
+                const name = path.split('/').pop();
+                const file = new File([bytes], name, { type: 'application/octet-stream' });
+                return { kind: 'file', name, loose: true, getFile: async () => file };
+            };
+            const a = mk('a/01_alpha.cbz'), z = mk('z/02_beta.cbz');
+            const files = await import('/js/files.js');
+            await files.openFile(await z.getFile(), null);
+            await window.__reader.writeRecent();
+            const dir = {
+                kind: 'directory', name: 'fixture',
+                values: async function* () { yield a; yield z; },
+            };
+            files.openDir(dir);
+        }""",
+        data,
+    )
+    t.wait_pages(10, timeout=30000)
+    t.page.wait_for_function(
+        "() => document.getElementById('queueselect').value === '1'"
+    )
+
+
+def test_hidden_recent_undo_and_unhide(t):
+    t.open_fixture_raw('A_mixed.cbz', 12)
+    t.page.evaluate("() => window.__reader.writeRecent()")
+    t.page.keyboard.press('q')
+    t.page.wait_for_selector('#recents.on .libcard')
+
+    t.page.click('#recents .libcell > .bmx')
+    t.page.wait_for_function("() => !document.getElementById('recents').classList.contains('on')")
+    t.page.click('#toast button')
+    t.page.wait_for_selector('#recents.on .libcard')
+
+    t.page.click('#recents .libcell > .bmx')
+    t.page.wait_for_function("() => !document.getElementById('recents').classList.contains('on')")
+    t.page.keyboard.press('s')
+    t.page.wait_for_selector('#panel.on')
+    t.page.click('#panel details[data-grp=more] > summary')
+    t.page.click('#hiddenrecents button')
+    t.page.wait_for_selector('#recents.on .libcard')
+
+
+def test_idb_v1_page_thumbs_migrate(t):
+    t.page.goto(t.base_url + '/test-fixtures/', wait_until='domcontentloaded')
+    t.page.evaluate(
+        """() => new Promise((res, rej) => {
+            const r = indexedDB.open('mreader', 1);
+            r.onupgradeneeded = () => r.result.createObjectStore('handles');
+            r.onsuccess = () => {
+                const db = r.result;
+                const tx = db.transaction('handles', 'readwrite');
+                tx.objectStore('handles').put(new Blob(['thumb-bytes'], { type: 'image/jpeg' }), 't:book:1:2:0');
+                tx.oncomplete = () => { db.close(); res(true); };
+                tx.onerror = () => rej(tx.error);
+            };
+            r.onerror = () => rej(r.error);
+        })"""
+    )
+    t.goto('/')
+    got = t.page.evaluate(
+        """async () => {
+            const m = await import('/js/idb.js');
+            const moved = await m.idb.get('t:book:1:2:0', 'thumbs');
+            const old = await m.idb.get('t:book:1:2:0', 'handles');
+            return { moved: moved && moved.size, type: moved && moved.type, old: old === undefined };
+        }"""
+    )
+    assert got == {'moved': 11, 'type': 'image/jpeg', 'old': True}, got
+
+
+def test_preset_exit_flow_resets_zoom(t):
+    t.open_fixture('A_mixed.cbz', 12)
+    t.page.evaluate("() => window.__reader.setLayout('flow')")
+    t.page.keyboard.press('+')
+    assert t.page.evaluate('() => window.__reader.V.zoom') > 1
+    t.page.evaluate(
+        """() => {
+            const snap = { ...window.__reader.S, layout: 'single' };
+            delete snap.slideshow;
+            delete snap.preset;
+            localStorage.setItem('mreader.presets', JSON.stringify({ single: snap }));
+        }"""
+    )
+    t.page.click('#btnPreset')
+    t.page.wait_for_selector('#presetmenu.on')
+    t.page.evaluate(
+        """() => [...document.querySelectorAll('#presetmenu button')]
+            .find(b => b.textContent === 'single').click()"""
+    )
+    t.page.wait_for_function("() => window.__reader.S.layout === 'single'")
+    assert t.page.evaluate('() => window.__reader.V.zoom') == 1
+
+
+def test_reset_rebuilds_offline_shell_cache(t):
+    t.goto('/')
+    t.wait_sw()
+    t.page.keyboard.press('s')
+    t.page.wait_for_selector('#panel.on')
+    t.page.evaluate("() => document.getElementById('btnReset').click()")
+    with t.page.expect_navigation(wait_until='domcontentloaded', timeout=10000):
+        t.page.evaluate("() => document.getElementById('btnReset').click()")
+    t.page.wait_for_function("() => !!window.__reader")
+    keys = t.page.evaluate(
+        """async () => {
+            const out = [];
+            for (const name of await caches.keys()) {
+                if (!name.startsWith('mreader-')) continue;
+                const c = await caches.open(name);
+                for (const r of await c.keys()) out.push(r.url);
+            }
+            return out;
+        }"""
+    )
+    assert any(u.endswith('/style.css') for u in keys), keys
+    assert any('/vendor/pdfjs/pdf.worker.min.mjs' in u for u in keys), keys
