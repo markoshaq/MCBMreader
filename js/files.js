@@ -265,7 +265,11 @@ export function openMenu(open, anchor) {
   }
   if (open) omenu.querySelector('button')?.focus();
 }
-for (const b of omenuBtns) b.onclick = () => openMenu(undefined, b);
+for (const b of omenuBtns) b.onclick = () => {
+  // no folder support means the menu holds one item; go straight to the picker
+  if (!('showDirectoryPicker' in window)) return pickFile();
+  openMenu(undefined, b);
+};
 window.addEventListener('pointerdown', e => {
   if (omenu.classList.contains('on') && e.target instanceof Node &&
     !omenu.contains(e.target) && !omenuBtns.some(b => b.contains(e.target)))
