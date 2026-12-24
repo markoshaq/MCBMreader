@@ -9,6 +9,8 @@ It reads `.cbz`, `.cbr`, `.cb7`, `.cbt`, `.zip`, `.rar`, `.7z`, `.tar`,
 `.pdf`, and image-based `.epub` files. It works offline after the first
 load, can install as an app, and supports keyboard, mouse, and touch.
 
+Live demo: https://markoshaq.github.io/MCBMreader/
+
 ![MCBMreader open on a comic page](screenshot.png)
 
 Folder queues, a continue-reading shelf, spread pairing, webtoon mode,
