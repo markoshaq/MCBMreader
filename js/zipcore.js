@@ -28,8 +28,8 @@ export function isUnsafe(name) {
   return name.startsWith('/') || name.split('/').includes('..');
 }
 
-// traditional PKWARE stream cipher (ZipCrypto). AES entries (extra field
-// 0x9901) are rejected at open; only this older scheme is implemented.
+// traditional PKWARE stream cipher (ZipCrypto). WinZip AES entries (extra
+// field 0x9901) decrypt through WebCrypto below.
 const CRC_TABLE = (() => {
   const t = new Uint32Array(256);
   for (let i = 0; i < 256; i++) {
@@ -69,6 +69,162 @@ export class ZipCipher {
       else out[i - 12] = p;
     }
     return { check, data: out };
+  }
+}
+
+// WinZip AES (extra field 0x9901): PBKDF2-HMAC-SHA1 derives encryption,
+// authentication, and verifier bytes per entry salt; the payload is AES-CTR
+// with a little-endian counter, authenticated by truncated HMAC-SHA1.
+// WebCrypto's CTR counts big-endian and ECB is not exposed, so the keystream
+// AES is pure JS below; PBKDF2 and the HMAC still go through WebCrypto.
+const AES_SALT_LEN = [8, 12, 16];   // by strength 1/2/3 (128/192/256-bit)
+const AES_KEY_LEN = [16, 24, 32];
+function aesSboxBuild() {
+  const exp = new Uint8Array(512), log = new Uint8Array(256);
+  let x = 1;
+  for (let i = 0; i < 255; i++) {
+    exp[i] = x;
+    log[x] = i;
+    x ^= xtime(x);
+    x &= 0xff;
+  }
+  for (let i = 255; i < 512; i++) exp[i] = exp[i - 255];
+  const sbox = new Uint8Array(256);
+  sbox[0] = 0x63;
+  for (let i = 1; i < 256; i++) {
+    const inv = exp[255 - log[i]];
+    sbox[i] = inv ^ rotl(inv, 1) ^ rotl(inv, 2) ^ rotl(inv, 3) ^ rotl(inv, 4) ^ 0x63;
+  }
+  return sbox;
+}
+function xtime(v) { return ((v << 1) ^ (((v >> 7) & 1) * 0x1b)) & 0xff; }
+function rotl(v, n) { return ((v << n) | (v >> (8 - n))) & 0xff; }
+function gfMul(a, b) {
+  let r = 0;
+  for (; b; b >>= 1) {
+    if (b & 1) r ^= a;
+    a = xtime(a);
+  }
+  return r;
+}
+const AES_T = (() => {
+  const sbox = aesSboxBuild();
+  const te0 = new Uint32Array(256), te1 = new Uint32Array(256),
+        te2 = new Uint32Array(256), te3 = new Uint32Array(256);
+  for (let i = 0; i < 256; i++) {
+    const s = sbox[i], s2 = gfMul(s, 2), s3 = gfMul(s, 3);
+    te0[i] = (s2 << 24) | (s << 16) | (s << 8) | s3;
+    te1[i] = (s3 << 24) | (s2 << 16) | (s << 8) | s;
+    te2[i] = (s << 24) | (s3 << 16) | (s2 << 8) | s;
+    te3[i] = (s << 24) | (s << 16) | (s3 << 8) | s2;
+  }
+  return { sbox, te0, te1, te2, te3 };
+})();
+// expands key to round keys, encrypts one 16-byte block into out at off
+function aesExpand(key) {
+  const { sbox } = AES_T;
+  const nk = key.length / 4, nr = nk + 6;
+  const rk = new Uint32Array(4 * (nr + 1));
+  for (let i = 0; i < nk; i++)
+    rk[i] = (key[4 * i] << 24) | (key[4 * i + 1] << 16) | (key[4 * i + 2] << 8) | key[4 * i + 3];
+  let rcon = 1;
+  for (let i = nk; i < 4 * (nr + 1); i++) {
+    let t = rk[i - 1];
+    if (i % nk === 0) {
+      t = ((sbox[(t >> 16) & 0xff] << 24) | (sbox[(t >> 8) & 0xff] << 16) |
+           (sbox[t & 0xff] << 8) | sbox[(t >> 24) & 0xff]) ^ (rcon << 24);
+      rcon = xtime(rcon);
+    } else if (nk > 6 && i % nk === 4) {
+      t = (sbox[(t >> 24) & 0xff] << 24) | (sbox[(t >> 16) & 0xff] << 16) |
+          (sbox[(t >> 8) & 0xff] << 8) | sbox[t & 0xff];
+    }
+    rk[i] = (rk[i - nk] ^ t) >>> 0;
+  }
+  return { rk, nr };
+}
+function aesEncryptBlock(rk, nr, input, inOff, out, outOff) {
+  const { sbox, te0, te1, te2, te3 } = AES_T;
+  let s0 = (((input[inOff] << 24) | (input[inOff + 1] << 16) | (input[inOff + 2] << 8) | input[inOff + 3]) ^ rk[0]) >>> 0;
+  let s1 = (((input[inOff + 4] << 24) | (input[inOff + 5] << 16) | (input[inOff + 6] << 8) | input[inOff + 7]) ^ rk[1]) >>> 0;
+  let s2 = (((input[inOff + 8] << 24) | (input[inOff + 9] << 16) | (input[inOff + 10] << 8) | input[inOff + 11]) ^ rk[2]) >>> 0;
+  let s3 = (((input[inOff + 12] << 24) | (input[inOff + 13] << 16) | (input[inOff + 14] << 8) | input[inOff + 15]) ^ rk[3]) >>> 0;
+  let t0, t1, t2, t3;
+  for (let r = 1; r < nr; r++) {
+    t0 = (te0[s0 >>> 24] ^ te1[(s1 >>> 16) & 0xff] ^ te2[(s2 >>> 8) & 0xff] ^ te3[s3 & 0xff] ^ rk[4 * r]) >>> 0;
+    t1 = (te0[s1 >>> 24] ^ te1[(s2 >>> 16) & 0xff] ^ te2[(s3 >>> 8) & 0xff] ^ te3[s0 & 0xff] ^ rk[4 * r + 1]) >>> 0;
+    t2 = (te0[s2 >>> 24] ^ te1[(s3 >>> 16) & 0xff] ^ te2[(s0 >>> 8) & 0xff] ^ te3[s1 & 0xff] ^ rk[4 * r + 2]) >>> 0;
+    t3 = (te0[s3 >>> 24] ^ te1[(s0 >>> 16) & 0xff] ^ te2[(s1 >>> 8) & 0xff] ^ te3[s2 & 0xff] ^ rk[4 * r + 3]) >>> 0;
+    s0 = t0; s1 = t1; s2 = t2; s3 = t3;
+  }
+  const ro = 4 * nr;
+  out[outOff] = (sbox[s0 >>> 24] ^ (rk[ro] >>> 24)) & 0xff;
+  out[outOff + 1] = (sbox[(s1 >>> 16) & 0xff] ^ ((rk[ro] >>> 16) & 0xff)) & 0xff;
+  out[outOff + 2] = (sbox[(s2 >>> 8) & 0xff] ^ ((rk[ro] >>> 8) & 0xff)) & 0xff;
+  out[outOff + 3] = (sbox[s3 & 0xff] ^ (rk[ro] & 0xff)) & 0xff;
+  out[outOff + 4] = (sbox[s1 >>> 24] ^ (rk[ro + 1] >>> 24)) & 0xff;
+  out[outOff + 5] = (sbox[(s2 >>> 16) & 0xff] ^ ((rk[ro + 1] >>> 16) & 0xff)) & 0xff;
+  out[outOff + 6] = (sbox[(s3 >>> 8) & 0xff] ^ ((rk[ro + 1] >>> 8) & 0xff)) & 0xff;
+  out[outOff + 7] = (sbox[s0 & 0xff] ^ (rk[ro + 1] & 0xff)) & 0xff;
+  out[outOff + 8] = (sbox[s2 >>> 24] ^ (rk[ro + 2] >>> 24)) & 0xff;
+  out[outOff + 9] = (sbox[(s3 >>> 16) & 0xff] ^ ((rk[ro + 2] >>> 16) & 0xff)) & 0xff;
+  out[outOff + 10] = (sbox[(s0 >>> 8) & 0xff] ^ ((rk[ro + 2] >>> 8) & 0xff)) & 0xff;
+  out[outOff + 11] = (sbox[s1 & 0xff] ^ (rk[ro + 2] & 0xff)) & 0xff;
+  out[outOff + 12] = (sbox[s3 >>> 24] ^ (rk[ro + 3] >>> 24)) & 0xff;
+  out[outOff + 13] = (sbox[(s0 >>> 16) & 0xff] ^ ((rk[ro + 3] >>> 16) & 0xff)) & 0xff;
+  out[outOff + 14] = (sbox[(s1 >>> 8) & 0xff] ^ ((rk[ro + 3] >>> 8) & 0xff)) & 0xff;
+  out[outOff + 15] = (sbox[s2 & 0xff] ^ (rk[ro + 3] & 0xff)) & 0xff;
+}
+export class AesCipher {
+  constructor(pw) { this.pw = pw; }   // pw: Uint8Array
+  async keys(salt, strength) {
+    if (!crypto.subtle) throw new Error('AES decryption needs a secure context');
+    if (!this.baseKey)
+      this.baseKey = await crypto.subtle.importKey('raw', this.pw, 'PBKDF2', false, ['deriveBits']);
+    const keyLen = AES_KEY_LEN[strength - 1];
+    if (!keyLen) throw new Error('Unsupported AES strength');
+    const bits = await crypto.subtle.deriveBits(
+      { name: 'PBKDF2', hash: 'SHA-1', salt, iterations: 1000 },
+      this.baseKey, (keyLen * 2 + 2) * 8);
+    const all = new Uint8Array(bits);
+    return {
+      enc: all.slice(0, keyLen),
+      auth: all.slice(keyLen, keyLen * 2),
+      verify0: all[keyLen * 2], verify1: all[keyLen * 2 + 1],
+    };
+  }
+  // buf starts with salt + 2-byte verifier; only those bytes are needed
+  async verify(buf, strength) {
+    const saltLen = AES_SALT_LEN[strength - 1];
+    const keys = await this.keys(buf.slice(0, saltLen), strength);
+    return keys.verify0 === buf[saltLen] && keys.verify1 === buf[saltLen + 1];
+  }
+  // buf is the entry's csize bytes: salt + 2-byte verifier + ciphertext +
+  // 10-byte authentication code. Returns the decrypted compressed payload.
+  async decrypt(buf, strength) {
+    const saltLen = AES_SALT_LEN[strength - 1];
+    if (buf.length < saltLen + 12) throw new Error('Corrupt encrypted entry');
+    const keys = await this.keys(buf.slice(0, saltLen), strength);
+    const ct = buf.subarray(saltLen + 2, buf.length - 10);
+    const hkey = await crypto.subtle.importKey('raw', keys.auth,
+      { name: 'HMAC', hash: 'SHA-1' }, false, ['sign']);
+    const sig = new Uint8Array(await crypto.subtle.sign('HMAC', hkey, ct));
+    const trailer = buf.subarray(buf.length - 10);
+    for (let i = 0; i < 10; i++)
+      if (sig[i] !== trailer[i]) throw new Error('Corrupt encrypted data');
+    // WinZip CTR counts little-endian starting at 1, WebCrypto counts
+    // big-endian, so the keystream blocks are encrypted one by one in JS
+    const { rk, nr } = aesExpand(keys.enc);
+    const ctr = new Uint8Array(16), ks = new Uint8Array(16);
+    const out = new Uint8Array(ct.length);
+    let n = 1;
+    for (let off = 0; off < ct.length; off += 16, n++) {
+      ctr.fill(0);
+      for (let j = 0, v = n; j < 8 && v; j++) { ctr[j] = v % 256; v = Math.floor(v / 256); }
+      aesEncryptBlock(rk, nr, ctr, 0, ks, 0);
+      const lim = Math.min(16, ct.length - off);
+      for (let i = 0; i < lim; i++) out[off + i] = ct[off + i] ^ ks[i];
+    }
+    return out;
   }
 }
 
@@ -115,7 +271,7 @@ export async function zipEntries(file) {
     if (o + 46 > cd.length || cv.getUint32(o, true) !== 0x02014b50)
       throw new Error('Corrupt zip central directory');
     const flags = cv.getUint16(o + 8, true);
-    const method = cv.getUint16(o + 10, true);
+    let method = cv.getUint16(o + 10, true);
     const mtime = cv.getUint16(o + 12, true);
     const crc = cv.getUint32(o + 16, true);
     let csize = cv.getUint32(o + 20, true);
@@ -129,13 +285,17 @@ export async function zipEntries(file) {
       throw new Error('Corrupt zip central directory');
     const rawName = cd.subarray(o + 46, o + 46 + nlen);
     // extra fields are always scanned: 0x0001 carries zip64 sizes, 0x9901
-    // marks WinZip AES (rejected later, before the method check sees 99)
-    let aes = false;
+    // marks WinZip AES and carries the real compression method, since the
+    // entry method is 99 for AES entries
+    let aes = 0;
     let p = o + 46 + nlen;
     const end = p + elen;
     while (p + 4 <= end) {
       const tag = cv.getUint16(p, true), sz = cv.getUint16(p + 2, true);
-      if (tag === 0x9901) aes = true;
+      if (tag === 0x9901 && sz >= 7) {
+        aes = cd[p + 8];                      // strength 1/2/3
+        method = cv.getUint16(p + 9, true);   // real compression method
+      }
       if (tag === 0x0001 && (usize === U32_MAX || csize === U32_MAX || lho === U32_MAX)) {
         let q = p + 4;
         if (usize === U32_MAX) { usize = Number(cv.getBigUint64(q, true)); q += 8; }
@@ -163,8 +323,9 @@ function boundedStream(stream, limit) {
 }
 
 export class ZipArchive {
-  constructor(file, entries, cipher = null) {
+  constructor(file, entries, cipher = null, aesCipher = null) {
     this.file = file; this.entries = entries; this.cipher = cipher;
+    this.aesCipher = aesCipher;
   }
   async dataRange(i) {
     const e = this.entries[i];
@@ -180,6 +341,11 @@ export class ZipArchive {
   async packed(i) {
     const { e, raw } = await this.dataRange(i);
     if (!(e.flags & 1)) return { e, packed: raw };
+    if (e.aes) {
+      if (!this.aesCipher) throw new Error('Page is encrypted');
+      const data = await this.aesCipher.decrypt(new Uint8Array(await raw.arrayBuffer()), e.aes);
+      return { e, packed: new Blob([data]) };
+    }
     if (!this.cipher) throw new Error('Page is encrypted');
     const { data } = this.cipher.decrypt(new Uint8Array(await raw.arrayBuffer()));
     return { e, packed: new Blob([data]) };

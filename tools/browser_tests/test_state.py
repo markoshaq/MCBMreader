@@ -77,6 +77,44 @@ def test_encrypted_zip_password_flow(t):
     t.wait_painted()
 
 
+def test_aes_zip_password_flow(t):
+    if not os.path.exists(t.fixture_path('Z_aes256.cbz')):
+        return
+    t.goto('/')
+
+    t.open_fixture_file('Z_aes256.cbz', await_open=False)
+    t.page.wait_for_selector('#ask.on')
+    assert t.page.locator('#askinput').is_visible()
+    t.page.click('#askcancel')
+    t.wait_until_gone('#ask.on')
+    t.wait_toast('Password required')
+    t.wait_no_book()
+
+    t.open_fixture_file('Z_aes256.cbz', await_open=False)
+    t.page.wait_for_selector('#ask.on')
+    t.page.fill('#askinput', 'wrong-pass')
+    t.page.click('#askok')
+    t.page.wait_for_function(
+        "() => document.getElementById('ask').classList.contains('on') && document.getElementById('askhint').textContent.includes('Wrong password')"
+    )
+    t.page.fill('#askinput', 'test1234')
+    t.page.click('#askok')
+    t.wait_pages(4)
+    t.wait_painted()
+
+
+def test_aes128_zip_opens(t):
+    if not os.path.exists(t.fixture_path('Z_aes128.cbz')):
+        return
+    t.goto('/')
+    t.open_fixture_file('Z_aes128.cbz', await_open=False)
+    t.page.wait_for_selector('#ask.on')
+    t.page.fill('#askinput', 'test1234')
+    t.page.click('#askok')
+    t.wait_pages(2)
+    t.wait_painted()
+
+
 def test_bookmarks_position_layout_restore(t):
     t.open_fixture_file('A_mixed.cbz', 12)
     t.page.click('#pglabel')

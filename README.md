@@ -136,7 +136,7 @@ such as `ComicInfo.xml` pass through unchanged.
 
 | Format | Support |
 | --- | --- |
-| `.cbz`, `.zip` | ZIP64, stored and deflate entries. ZipCrypto asks for a password. AES-encrypted zips are not supported. |
+| `.cbz`, `.zip` | ZIP64, stored and deflate entries. ZipCrypto and WinZip AES encryption ask for a password. |
 | `.cbr`, `.rar`, `.cb7`, `.7z`, `.cbt`, `.tar` | Supported when unencrypted. Encrypted rar and 7z archives are not supported. |
 | `.pdf` | PDF pages through pdf.js. Password-protected files ask for a password. |
 | `.epub` | Image-based EPUBs in spine order. |

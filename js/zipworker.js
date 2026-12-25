@@ -6,7 +6,7 @@
 //   main -> {type:'blob', id, i}           worker -> {type:'data', id, buf}
 //   main -> {type:'bitmap', id, i, ...}    worker -> {type:'bitmap', id, bitmap}
 //   any error                              worker -> {type:'error', id, message}
-import { zipEntries, ZipArchive, ZipCipher, IMG_EXTS, extOf, isJunk, isUnsafe } from './zipcore.js';
+import { zipEntries, ZipArchive, ZipCipher, AesCipher, IMG_EXTS, extOf, isJunk, isUnsafe } from './zipcore.js';
 
 let z = null, imgs = [], infoText = null, file = null;
 // head requests serialize (they are background indexing); blob requests
@@ -36,22 +36,27 @@ async function open(f, pw) {
   const images = entries.filter(e =>
     !isJunk(e.name) && !isUnsafe(e.name) && IMG_EXTS.has(extOf(e.name)));
   if (!images.length) throw new Error('No images found in archive');
-  if (images.some(e => e.aes))
-    throw new Error('AES-encrypted archives are not supported');
   const bad = images.find(e => e.method !== 0 && e.method !== 8);
   if (bad) throw new Error(`Unsupported compression method ${bad.method}`);
   const enc = images.find(e => e.flags & 1);
   if (enc) {
     if (pw == null) return 'password';
-    const cipher = new ZipCipher(new TextEncoder().encode(pw));
-    // verify the check byte on the first encrypted entry so a wrong
-    // password fails once here instead of per page
-    const { e, raw } = await new ZipArchive(file, images).dataRange(images.indexOf(enc));
-    const head12 = new Uint8Array(await raw.slice(0, 12).arrayBuffer());
-    const { check } = cipher.decrypt(head12);
-    const want = (e.flags & 8) ? (e.mtime >>> 8) & 0xff : (e.crc >>> 24) & 0xff;
-    if (check !== want) throw new Error('Wrong password');
-    z = new ZipArchive(file, images, cipher);
+    const pwBytes = new TextEncoder().encode(pw);
+    // verify each encryption scheme present so a wrong password fails once
+    // here instead of per page: ZipCrypto has a check byte, AES a verifier
+    const probe = new ZipArchive(file, images);
+    const aesCipher = new AesCipher(pwBytes), zipCipher = new ZipCipher(pwBytes);
+    const { e, raw } = await probe.dataRange(images.indexOf(enc));
+    if (e.aes) {
+      const head = new Uint8Array(await raw.slice(0, 18).arrayBuffer());
+      if (!(await aesCipher.verify(head, e.aes))) throw new Error('Wrong password');
+    } else {
+      const head12 = new Uint8Array(await raw.slice(0, 12).arrayBuffer());
+      const { check } = zipCipher.decrypt(head12);
+      const want = (e.flags & 8) ? (e.mtime >>> 8) & 0xff : (e.crc >>> 24) & 0xff;
+      if (check !== want) throw new Error('Wrong password');
+    }
+    z = new ZipArchive(file, images, zipCipher, aesCipher);
   } else {
     z = new ZipArchive(file, images);
   }
