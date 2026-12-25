@@ -5,9 +5,9 @@ import { archive, clearBook, clearRecentHandle, comicTitle, fileKey, pages, setB
 import { decodeAt, drawRotated, resetDecode } from './decode.js';
 import { enterFlow, exitFlow, resetFlow } from './flow.js';
 import { resetPairs } from './layout.js';
-import { isBookRec, rememberRecent, renderRecents } from './recents.js';
+import { forgetRecent, isBookRec, rememberRecent, renderRecents } from './recents.js';
 import { S } from './settings.js';
-import { V, bumpShowGen, setBmarks } from './state.js';
+import { V, bumpOpenSeq, bumpShowGen, openSeq, setBmarks } from './state.js';
 import { closeGrid, drawTicks, hideThumb, prefetchThumbs, resetThumbs } from './thumbs.js';
 import { syncPanel, wake } from './ui.js';
 import { $, fileKeySize, ls, natcmp, niceTitle, pglabel, sameFileContent, sameFileVersion, slider, stage, titleEl, toast } from './util.js';
@@ -43,17 +43,34 @@ actions.openQueue = openQueue; actions.openMenu = openMenu;
 actions.closeFile = closeFile; actions.pickFile = pickFile; actions.pickFolder = pickFolder;
 actions.repickRecent = repickRecent;
 
-let openSeq = 0;
 // session-only File copies so nohandle recents reopen without a re-pick;
 // the file input stays the fallback after a reload
 const fileCache = new Map();
+let fileCacheBytes = 0;
+const FILE_CACHE_CAP = ((navigator.deviceMemory || 4) < 4 ? 128 : 256) * 1024 * 1024;
+function cacheFile(fk, file, memoryBacked) {
+  const old = fileCache.get(fk);
+  if (old) fileCacheBytes -= old.cost || 0;
+  fileCache.delete(fk);
+  const cost = memoryBacked ? file.size : 0;
+  if (cost > FILE_CACHE_CAP) return;
+  fileCache.set(fk, { file, cost });
+  fileCacheBytes += cost;
+  while (fileCache.size > 8 || fileCacheBytes > FILE_CACHE_CAP) {
+    const k = fileCache.keys().next().value;
+    if (k == null) break;
+    fileCacheBytes -= fileCache.get(k).cost || 0;
+    fileCache.delete(k);
+  }
+  fileCacheBytes = Math.max(0, fileCacheBytes);
+}
 const LAYOUTS = ['single', 'double', 'flow'], FITS = ['contain', 'width', 'height', 'orig'];
 
 async function makeCoverThumb(fk) {
   try {
     const bmp = await decodeAt(0, 360, false, 0);   // decodeAt ensures dims itself
     const cv = drawRotated(bmp, 0);
-    if (bmp.close) bmp.close();
+    if (bmp.close && bmp !== cv) bmp.close();
     if (fk !== fileKey) return;
     const b = await new Promise(r => cv.toBlob(r, 'image/jpeg', 0.82));
     // the toBlob await is a gap: the book can change under us here
@@ -75,7 +92,7 @@ function clearBookState() {
 // opts.toEnd lands on the last page, opts.start on a 0-based page,
 // opts.qitem is the folder queue entry being opened
 export async function openFile(file, h = null, opts = {}) {
-  const seq = ++openSeq;   // latest pick wins even if an older parse finishes last
+  const seq = bumpOpenSeq();   // latest pick wins even if an older parse finishes last
   try {
     // parse first: a failed open leaves the current book untouched
     const arc = await openArchive(file);
@@ -87,8 +104,8 @@ export async function openFile(file, h = null, opts = {}) {
     // remote and shared opens pass a stable key because File.lastModified is now
     const fk = opts.fk || `${file.name}:${file.size}:${file.lastModified}`;
     setBook(arc, arc.names, fk, arc.comicTitle || null, arc.comicInfo, file);
-    if (fileCache.size >= 8) fileCache.delete(fileCache.keys().next().value);
-    fileCache.set(fk, file);
+    if (opts.supersede) forgetRecent(opts.supersede);
+    cacheFile(fk, file, fk.startsWith('remote:') || fk.startsWith('shared:'));
     setDirPos(opts.qitem || h);
     titleEl.textContent = comicTitle || niceTitle(file.name);
     titleEl.title = file.name;
@@ -156,7 +173,7 @@ function firstRunHint() {
 }
 
 export function closeFile() {
-  openSeq++;   // cancel any open still parsing in the background
+  bumpOpenSeq();   // cancel any open still parsing in the background
   if (!pages.length) return;
   writeRecent();
   bumpShowGen();
@@ -201,13 +218,17 @@ export async function pickFile() {
 // a recent without a stored handle re-picks through a plain file input; a
 // matching fileKey restores all per-file state on the normal open path
 export async function repickRecent(it) {
-  const cached = it.fk && fileCache.get(it.fk);
-  if (cached && `${cached.name}:${cached.size}:${cached.lastModified}` === it.fk) {
+  const hit = it.fk && fileCache.get(it.fk);
+  const cached = hit && hit.file;
+  if (cached) {
     try {
       await cached.slice(0, 1).arrayBuffer();
       openFile(cached, null, { fk: it.fk });
       return;
-    } catch { fileCache.delete(it.fk); }
+    } catch {
+      fileCacheBytes -= hit.cost || 0;
+      fileCache.delete(it.fk);
+    }
   }
   const inp = document.createElement('input');
   inp.type = 'file';
@@ -336,6 +357,7 @@ export function openQueue(list) {
 // restarts, same rule as recents: silent unless the grant is still live
 export async function restoreQueue() {
   if (!('showDirectoryPicker' in window)) return;
+  const seq = openSeq;
   let rec;
   try { rec = await idb.get('dirqueue'); } catch { return; }
   const dir = rec && rec.dir;
@@ -343,7 +365,7 @@ export async function restoreQueue() {
   try {
     if (await dir.queryPermission({ mode: 'read' }) !== 'granted') return;
     const { handles, paths } = await collectArchives(dir);
-    if (handles.length) setDirQueue(handles, paths);
+    if (handles.length && openSeq === seq) setDirQueue(handles, paths);
   } catch { }
 }
 export async function openHandle(h, toEnd) {

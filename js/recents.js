@@ -2,6 +2,7 @@
 import { actions } from './actions.js';
 import { fileKey, writeRecent } from './book.js';
 import { idb } from './idb.js';
+import { openSeq } from './state.js';
 import { $, X_ICON, nameHue, niceTitle, sameFileContent, sameFileVersion, toast } from './util.js';
 
 export async function rememberRecent() {
@@ -72,7 +73,10 @@ export async function openRecentItem(it) {
       return toast('Permission to the file was not granted');
     const f = await it.handle.getFile();
     const same = sameFileVersion(it.fk, f) || await sameFileContent(it.fk, f);
-    actions.openFile(f, it.handle, { fk: same ? it.fk : undefined });
+    actions.openFile(f, it.handle, {
+      fk: same ? it.fk : undefined,
+      supersede: same ? null : it,
+    });
   } catch (e) { toast(e.message); }
 }
 
@@ -247,6 +251,7 @@ document.addEventListener('click', e => {
 // still has a live grant for the handle, otherwise it is a no-op
 export async function reopenLast() {
   if (!('showOpenFilePicker' in window)) return;
+  const seq = openSeq;
   let items = [];
   try { items = await idb.all(); } catch { return; }
   const it = items.filter(it => it && !it.hidden && it.handle && it.handle.kind === 'file')
@@ -256,6 +261,10 @@ export async function reopenLast() {
     if (await it.handle.queryPermission({ mode: 'read' }) !== 'granted') return;
     const f = await it.handle.getFile();
     const same = sameFileVersion(it.fk, f) || await sameFileContent(it.fk, f);
-    actions.openFile(f, it.handle, { fk: same ? it.fk : undefined });
+    if (openSeq !== seq) return;
+    actions.openFile(f, it.handle, {
+      fk: same ? it.fk : undefined,
+      supersede: same ? null : it,
+    });
   } catch { }
 }

@@ -7,7 +7,7 @@ import { applyHomeBg, loadHomeImg } from './homebg.js';
 import { getPresets, syncPresetBtn } from './presets.js';
 import { pruneRecents, renderRecents, reopenLast } from './recents.js';
 import { S, applyBg, applyContrast, applyDim, applyProg, applySat, saveSettings } from './settings.js';
-import { V } from './state.js';
+import { V, openSeq } from './state.js';
 import { rotateBy, setFit, setLayout, syncFxLabels, syncPanel, wake } from './ui.js';
 import { fileContentHash, slider, toast } from './util.js';
 import { gotoPage, next, prev, show, toggleBookmark } from './view.js';
@@ -74,6 +74,7 @@ async function remoteHash(text) {
   }
 }
 if (srcParam) {
+  const seq = openSeq;
   fetch(srcParam)
     .then(async r => {
       if (!r.ok) throw new Error(`HTTP ${r.status}`);
@@ -82,7 +83,7 @@ if (srcParam) {
       const len = +r.headers.get('content-length') || 0;
       if (len && !(await confirmBig(len))) return null;
       const b = await r.blob();
-      if (!len && !(await confirmBig(b.size))) return null;
+      if (b.size !== len && !(await confirmBig(b.size))) return null;
       // the URL, not File.lastModified, identifies a remote book. Hash it:
       // signed URLs can carry tokens that should not persist in plain text
       const u = new URL(srcParam, location.href);
@@ -92,6 +93,7 @@ if (srcParam) {
     })
     .then(async x => {
       if (!x) return toast('Remote file not loaded');
+      if (openSeq !== seq) return;
       const { b, fk } = x;
       let name = 'remote.cbz';
       try { name = decodeURIComponent(new URL(srcParam, location.href).pathname.split('/').pop()) || name; } catch { }
@@ -103,6 +105,7 @@ if (srcParam) {
 // share target: the service worker parks the shared file in a cache and redirects here
 if (sharedParam) {
   history.replaceState(null, '', location.pathname);
+  const seq = openSeq;
   (async () => {
     const c = await caches.open('mreader-share');
     const url = new URL('shared-file', location.href).href;
@@ -112,7 +115,9 @@ if (sharedParam) {
     let name = 'shared.cbz';
     try { name = decodeURIComponent(r.headers.get('x-name') || '') || name; } catch { }
     const b = await r.blob();
-    openFile(new File([b], name), null, { fk: `shared:${name}:${b.size}:${await fileContentHash(b)}` });
+    const hash = await fileContentHash(b);
+    if (openSeq !== seq) return;
+    openFile(new File([b], name), null, { fk: `shared:${name}:${b.size}:${hash}` });
   })().catch(e => toast(`Could not open the shared file: ${e.message}`));
 }
 

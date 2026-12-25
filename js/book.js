@@ -12,11 +12,12 @@ let dirQueue = [], dirIdx = -1, dirPaths = new WeakMap();
 
 export function setBook(a, pgs, fk, title, info, file) {
   archive = a; pages = pgs; fileKey = fk; comicTitle = title;
-  comicInfo = info || null;
+  comicInfo = info || null; lastThumb = null;
   bookFile = file ? { name: file.name, size: file.size } : null;
 }
 export function clearBook() {
-  archive = null; pages = []; fileKey = ''; comicTitle = null; comicInfo = null; bookFile = null;
+  archive = null; pages = []; fileKey = ''; comicTitle = null; comicInfo = null;
+  bookFile = null; lastThumb = null;
 }
 export function setLastThumb(b) { lastThumb = b; }
 export function setDirQueue(list, paths = null) {
