@@ -22,7 +22,7 @@ import os
 import sys
 import zipfile
 
-from PIL import Image
+from PIL import Image, ImageOps
 
 JPEG_EXTS = ('.jpg', '.jpeg')
 
@@ -32,12 +32,15 @@ def recompress_jpeg(data, q):
     fmt = (im.format or '').upper()
     if fmt != 'JPEG':
         return None
+    icc = im.info.get('icc_profile')
+    im = ImageOps.exif_transpose(im)
     if im.mode not in ('RGB', 'L'):
         im = im.convert('RGB')
     out = io.BytesIO()
     # baseline, not progressive: progressive saves a few percent but
     # decodes measurably slower, which is the thing this tool exists to fix
-    im.save(out, 'JPEG', quality=q, optimize=True)
+    opts = {'icc_profile': icc} if icc else {}
+    im.save(out, 'JPEG', quality=q, optimize=True, **opts)
     return out.getvalue()
 
 
@@ -61,6 +64,7 @@ def main():
     pages_done = pages_kept = 0
     with zipfile.ZipFile(src) as zin, \
             zipfile.ZipFile(dst, 'w', zipfile.ZIP_DEFLATED) as zout:
+        zout.comment = zin.comment
         for info in zin.infolist():
             data = zin.read(info.filename)
             if info.filename.lower().endswith(JPEG_EXTS):
@@ -73,7 +77,7 @@ def main():
                     pages_done += 1
                 else:
                     pages_kept += 1
-            zout.writestr(info.filename, data)
+            zout.writestr(info, data)
 
     after = os.path.getsize(dst)
     print(f'{pages_done} pages recompressed, {pages_kept} kept as they were')
