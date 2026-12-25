@@ -585,3 +585,156 @@ def test_reset_rebuilds_offline_shell_cache(t):
     )
     assert any(u.endswith('/style.css') for u in keys), keys
     assert any('/vendor/pdfjs/pdf.worker.min.mjs' in u for u in keys), keys
+
+
+def test_remote_recent_reopens_from_session_cache(t):
+    t.goto(remote_src('A_mixed.cbz', 'cache'))
+    t.wait_pages(12)
+    t.page.evaluate(
+        """async () => {
+            await window.__reader.writeRecent();
+            const files = await import('/js/files.js');
+            files.closeFile();
+        }"""
+    )
+    t.page.wait_for_selector('#recents.on .libcard')
+    chooser = []
+    t.page.on('filechooser', lambda fc: chooser.append(fc))
+    t.page.click('#recents.on .libcard')
+    t.wait_pages(12)
+    t.page.wait_for_timeout(300)
+    assert not chooser, 'file picker should not open for a cached remote recent'
+
+
+def test_slow_remote_open_does_not_override_user_pick(t):
+    t.goto('/?src=' + quote('__delay__/B_even.cbz?ms=1400', safe='/'))
+    t.page.wait_for_timeout(150)
+    t.open_fixture_file('A_mixed.cbz', 12)
+    t.page.wait_for_timeout(1700)
+    st = t.state()
+    assert st['pages'] == 12, st
+    assert st['title'] == 'Test Series v3 #12 Fixture Issue', st
+
+
+def test_changed_handle_recent_replaces_old_record(t):
+    t.goto('/')
+    with open(t.fixture_path('A_mixed.cbz'), 'rb') as f:
+        b64 = base64.b64encode(f.read()).decode('ascii')
+    old = 'same.cbz:1:1'
+    t.page.evaluate(
+        """async ({ b64, old }) => {
+            const s = atob(b64);
+            const bytes = new Uint8Array(s.length);
+            for (let i = 0; i < s.length; i++) bytes[i] = s.charCodeAt(i);
+            const idbm = await import('/js/idb.js');
+            await idbm.idb.put(old, {
+                name: 'same.cbz', fk: old, k: old, ts: 1, title: '', pos: 0, total: 12,
+                nohandle: true,
+            });
+            const file = new File([bytes], 'same.cbz', { lastModified: 2000 });
+            const rec = {
+                name: 'same.cbz', fk: old, k: old,
+                handle: { kind: 'file', getFile: async () => file },
+            };
+            const recents = await import('/js/recents.js');
+            recents.openRecentItem(rec);
+        }""",
+        {'b64': b64, 'old': old},
+    )
+    t.wait_pages(12)
+    t.page.wait_for_function(
+        """async old => {
+            const idbm = await import('/js/idb.js');
+            return await idbm.idb.get(old) === undefined;
+        }""",
+        arg=old,
+    )
+
+
+def test_bitmap_decode_normalizes_ignored_resize_and_crop(t):
+    t.goto('/')
+    t.page.evaluate(
+        """() => {
+            const native = window.createImageBitmap.bind(window);
+            window.createImageBitmap = (src, ...args) => {
+                if (args.length === 1 || args.length === 5) return native(src);
+                return native(src, ...args);
+            };
+        }"""
+    )
+    t.open_fixture_file('X_large.cbt', 2)
+    got = t.page.evaluate(
+        """async () => {
+            const d = await import('/js/decode.js');
+            await d.ensureDims(0);
+            const out = await d.decodeAt(0, 700, false, 0, { l: .2, t: .1, r: .05, b: .1 });
+            const r = { w: out.width, h: out.height };
+            if (out.close) out.close(); else out.width = 0;
+            return r;
+        }"""
+    )
+    assert 690 <= got['w'] <= 710, got
+    assert 1110 <= got['h'] <= 1130, got
+
+
+def test_uncached_render_decode_does_not_share_inflight(t):
+    t.open_fixture_file('X_large.cbt', 2)
+    t.wait_painted(timeout=30000)
+    t.page.wait_for_timeout(500)
+    got = t.page.evaluate(
+        """async () => {
+            const d = await import('/js/decode.js');
+            d.resetCanvases();
+            const p1 = d.renderPage(0, 811, true);
+            const p2 = d.renderPage(0, 811, false);
+            const samePromise = p1 === p2;
+            const [a, b] = await Promise.all([p1, p2]);
+            return { samePromise, sameCanvas: a === b };
+        }"""
+    )
+    assert not got['samePromise'], got
+    assert not got['sameCanvas'], got
+
+
+def test_line_mode_wheel_turns_pages(t):
+    t.open_fixture('A_mixed.cbz', 12)
+    t.wait_idx(0)
+    t.page.evaluate(
+        """() => {
+            const vp = document.getElementById('viewport');
+            for (let n = 0; n < 5; n++) vp.dispatchEvent(new WheelEvent('wheel', {
+                deltaY: 3, deltaMode: 1, bubbles: true, cancelable: true,
+            }));
+        }"""
+    )
+    t.wait_idx(1)
+
+
+def test_homebg_transparent_image_stays_png(t):
+    import io
+    from PIL import Image
+
+    path = f'/tmp/mreader-transparent-{os.getpid()}.png'
+    im = Image.new('RGBA', (8, 8), (255, 0, 0, 0))
+    im.save(path, 'PNG')
+    t.goto('/')
+    with t.page.expect_file_chooser() as chooser_info:
+        t.page.evaluate("() => document.getElementById('btnHomeBgImg').click()")
+    chooser_info.value.set_files(path)
+    t.page.wait_for_function(
+        """async () => {
+            const idbm = await import('/js/idb.js');
+            const blob = await idbm.idb.get('homebg');
+            return blob && blob.type === 'image/png';
+        }"""
+    )
+    os.remove(path)
+
+
+def test_homebg_color_input_follows_theme(t):
+    t.goto('/')
+    assert t.page.eval_on_selector('#homebgcol', 'el => el.value') == '#000000'
+    t.page.click('#btnTheme')
+    assert t.page.eval_on_selector('#homebgcol', 'el => el.value') == '#ececec'
+    t.page.click('#btnTheme')
+    assert t.page.eval_on_selector('#homebgcol', 'el => el.value') == '#000000'

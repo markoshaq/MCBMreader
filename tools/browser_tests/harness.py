@@ -6,7 +6,7 @@ import threading
 import time
 from functools import partial
 from http.server import SimpleHTTPRequestHandler, ThreadingHTTPServer
-from urllib.parse import quote
+from urllib.parse import parse_qs, quote, urlsplit
 
 ROOT = os.path.abspath(os.path.join(os.path.dirname(__file__), '..', '..'))
 FIXTURES = os.path.join(ROOT, 'test-fixtures')
@@ -26,6 +26,22 @@ def mobile_test(fn):
 class StaticServer:
     def __init__(self, root):
         class Handler(SimpleHTTPRequestHandler):
+            def do_GET(self):
+                parts = urlsplit(self.path)
+                prefix = '/__delay__/'
+                if parts.path.startswith(prefix):
+                    tail = parts.path[len(prefix):]
+                    if '..' in tail.split('/'):
+                        self.send_error(404)
+                        return
+                    try:
+                        ms = float(parse_qs(parts.query).get('ms', ['0'])[0])
+                    except ValueError:
+                        ms = 0
+                    time.sleep(max(0, min(ms, 10000)) / 1000)
+                    self.path = '/test-fixtures/' + tail
+                super().do_GET()
+
             def end_headers(self):
                 self.send_header('Cache-Control', 'no-store')
                 super().end_headers()

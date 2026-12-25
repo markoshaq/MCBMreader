@@ -140,3 +140,63 @@ def test_trim_margins_reduces_page_dimensions(t):
 
     final = t.wait_for(restored, message='dimensions did not return after crop off')
     assert final == before
+
+
+def test_exif_orientation_after_frame_header(t):
+    t.open_fixture('Z_exif_late.cbz', 1)
+    t.ensure_dims(0)
+    d = t.rotated_dims(0)
+    assert d['w'] > d['h'], d
+    assert abs(d['w'] / d['h'] - 1300 / 900) < .02, d
+
+
+def test_exif_orientation_survives_xmp_segment(t):
+    t.open_fixture('Z_exif_xmp.cbz', 1)
+    t.ensure_dims(0)
+    d = t.rotated_dims(0)
+    assert d['w'] > d['h'], d
+    assert abs(d['w'] / d['h'] - 1300 / 900) < .02, d
+
+
+def test_pdf_flow_renders_above_point_size(t):
+    t.open_fixture('O_basic.pdf', 3)
+    t.page.evaluate("() => { window.__reader.S.floww = 100; window.__reader.setLayout('flow'); }")
+    t.page.wait_for_selector('.flowholder canvas')
+    t.page.wait_for_function(
+        "() => document.querySelector('.flowholder canvas').width > 1000",
+        timeout=10000,
+    )
+
+
+def test_rotated_thumbs_follow_page_rotation(t):
+    t.open_fixture('A_mixed.cbz', 12)
+    t.page.evaluate("() => document.getElementById('btnRot').click()")
+    got = t.page.evaluate(
+        """async () => {
+            const th = await import('/js/thumbs.js');
+            const cv = await th.thumbFor(0);
+            return { w: cv.width, h: cv.height };
+        }"""
+    )
+    assert got['w'] > got['h'], got
+
+
+def test_pdf_decode_rotation_and_cache_cap(t):
+    t.open_fixture('O_basic.pdf', 3)
+    got = t.page.evaluate(
+        """async () => {
+            const d = await import('/js/decode.js');
+            window.__reader.V.rot = 90;
+            d.resetCanvases();
+            const rotated = await d.renderPage(0, 700, true);
+            const rotatedW = rotated.width;
+            window.__reader.V.rot = 0;
+            d.resetCanvases();
+            const a = await d.renderPage(0, 5000, true);
+            const b = await d.renderPage(0, 5000, true);
+            return { rotatedW, cappedW: a.width, cacheHit: a === b };
+        }"""
+    )
+    assert 690 <= got['rotatedW'] <= 710, got
+    assert got['cappedW'] == 2800, got
+    assert got['cacheHit'], got

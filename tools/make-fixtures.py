@@ -101,6 +101,67 @@ def write_exif_book(path):
         z.writestr('oriented.jpg', buf.getvalue())
 
 
+def write_late_exif_book(src_zip, path):
+    with zipfile.ZipFile(src_zip) as zin:
+        data = zin.read('oriented.jpg')
+    pos = 2
+    app1 = sof = None
+    while pos + 4 < len(data):
+        if data[pos] != 0xff:
+            break
+        marker = data[pos + 1]
+        if marker == 0xda:
+            break
+        if marker in (0xd8, 0x01) or 0xd0 <= marker <= 0xd7:
+            pos += 2
+            continue
+        size = int.from_bytes(data[pos + 2:pos + 4], 'big')
+        end = pos + 2 + size
+        if marker == 0xe1 and data[pos + 4:pos + 10] == b'Exif\x00\x00':
+            app1 = (pos, end)
+        if 0xc0 <= marker <= 0xcf and marker not in (0xc4, 0xc8, 0xcc):
+            sof = (pos, end)
+            break
+        pos = end
+    if not app1 or not sof:
+        raise ValueError('fixture JPEG layout not recognized')
+    app = data[app1[0]:app1[1]]
+    rest = data[:app1[0]] + data[app1[1]:]
+    insert = sof[1] - (app1[1] - app1[0])
+    out = rest[:insert] + app + rest[insert:]
+    with zipfile.ZipFile(path, 'w', zipfile.ZIP_DEFLATED) as z:
+        z.writestr('oriented.jpg', out)
+
+
+def write_exif_xmp_book(src_zip, path):
+    with zipfile.ZipFile(src_zip) as zin:
+        data = zin.read('oriented.jpg')
+    pos = 2
+    app1_end = None
+    while pos + 4 < len(data):
+        if data[pos] != 0xff:
+            break
+        marker = data[pos + 1]
+        if marker == 0xda:
+            break
+        if marker in (0xd8, 0x01) or 0xd0 <= marker <= 0xd7:
+            pos += 2
+            continue
+        size = int.from_bytes(data[pos + 2:pos + 4], 'big')
+        end = pos + 2 + size
+        if marker == 0xe1 and data[pos + 4:pos + 10] == b'Exif\x00\x00':
+            app1_end = end
+            break
+        pos = end
+    if not app1_end:
+        raise ValueError('fixture JPEG layout not recognized')
+    payload = b'http://ns.adobe.com/xap/1.0/\x00<x:xmpmeta/>'
+    seg = b'\xff\xe1' + (len(payload) + 2).to_bytes(2, 'big') + payload
+    out = data[:app1_end] + seg + data[app1_end:]
+    with zipfile.ZipFile(path, 'w', zipfile.ZIP_DEFLATED) as z:
+        z.writestr('oriented.jpg', out)
+
+
 def write_spread_book(path, n=8):
     """Landscape pages only, like a scanned spread book."""
     with zipfile.ZipFile(path, 'w', zipfile.ZIP_DEFLATED) as z:
@@ -234,10 +295,12 @@ def write_epub_book(path):
 <html xmlns="http://www.w3.org/1999/xhtml"><body><img src="../img/p%20{i + 1:03d}.jpg" alt="page {i + 1}"/></body></html>''')
 
 
-def write_tar_book(path, n=4):
+def write_tar_book(path, n=4, sizes=None):
     with tarfile.open(path, 'w') as tf:
+        dims = sizes or sizes_for(n)
         for i in range(n):
-            data = page(i)
+            w, h = dims[i % len(dims)]
+            data = page(i, w, h)
             ti = tarfile.TarInfo(f'pages/{i:03d}.jpg')
             ti.size = len(data)
             tf.addfile(ti, io.BytesIO(data))
@@ -308,6 +371,8 @@ def main():
     write_cbz(os.path.join(OUT, 'W_rtl.cbz'), 4, info=COMICINFO_RTL)
     write_margin_book(os.path.join(OUT, 'G_margins.cbz'))
     write_exif_book(os.path.join(OUT, 'Z_exif.cbz'))
+    write_late_exif_book(os.path.join(OUT, 'Z_exif.cbz'), os.path.join(OUT, 'Z_exif_late.cbz'))
+    write_exif_xmp_book(os.path.join(OUT, 'Z_exif.cbz'), os.path.join(OUT, 'Z_exif_xmp.cbz'))
     write_spread_book(os.path.join(OUT, 'H_spreads.cbz'))
     write_webtoon_book(os.path.join(OUT, 'N_webtoon.cbz'))
     write_pdf_book(os.path.join(OUT, 'O_basic.pdf'))
@@ -315,6 +380,7 @@ def main():
     write_encrypted_pdf(os.path.join(OUT, 'O_basic.pdf'), os.path.join(OUT, 'Q_encrypted.pdf'), 'test1234')
     write_epub_book(os.path.join(OUT, 'R_spine.epub'))
     write_tar_book(os.path.join(OUT, 'P_basic.cbt'))
+    write_tar_book(os.path.join(OUT, 'X_large.cbt'), 2, sizes=[(1800, 2700)])
     write_7z_book(os.path.join(OUT, 'U_basic.cb7'))
     write_7z_encrypted(os.path.join(OUT, 'V_encrypted.cb7'))
     write_cbz(os.path.join(OUT, 'X_large.cbz'), 6, sizes=[(1800, 2700)])
