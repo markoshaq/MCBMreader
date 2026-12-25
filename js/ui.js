@@ -9,10 +9,10 @@ import { idb } from './idb.js';
 import { applyTransform, resetPairs, spreadMode } from './layout.js';
 import { applyHomeBg } from './homebg.js';
 import { syncNavEdges } from './hud.js';
-import { forgetRecent, isBookRec, renderRecents } from './recents.js';
-import { S, applyBg, applyContrast, applyDim, applyProg, applySat, fkeyMul, saveSettings } from './settings.js';
+import { bookRecs, forgetRecent, renderRecents } from './recents.js';
+import { FITS, LAYOUTS, S, applyBg, applyContrast, applyDim, applyProg, applySat, fkeyMul, saveSettings } from './settings.js';
 import { V } from './state.js';
-import { closeGrid, drawTicks, gridEl, gridXPos, openGrid, prefetchThumbs, resetThumbs } from './thumbs.js';
+import { closeGrid, drawTicks, gridEl, gridKey, gridXPos, openGrid, prefetchThumbs, resetThumbs } from './thumbs.js';
 import { $, extOf, ls, modalInert, slider, toast, trapTab, viewport } from './util.js';
 import { applySlideshow, gotoPage, histBack, jump, next, openSibling, prev, saveOriginalPages, savePages, show, toggleBookmark } from './view.js';
 import { loupeOff, loupeToggle, resetZoom, settleDecode, zoomAt } from './zoom.js';
@@ -28,7 +28,6 @@ const LAYOUT_ICON = {
   double: '<svg aria-hidden="true" viewBox="0 0 24 24"><path d="M2 3h6a4 4 0 0 1 4 4v14a3 3 0 0 0-3-3H2z"/><path d="M22 3h-6a4 4 0 0 0-4 4v14a3 3 0 0 1 3-3h7z"/></svg>',
   flow: '<svg aria-hidden="true" viewBox="0 0 24 24"><path d="M19 17V5a2 2 0 0 0-2-2H4"/><path d="M8 21h12a2 2 0 0 0 2-2v-1a1 1 0 0 0-1-1H11a1 1 0 0 0-1 1v1a2 2 0 1 1-4 0V5a2 2 0 1 0-4 0v2a1 1 0 0 0 1 1h3"/></svg>',
 };
-const FITS = ['contain', 'width', 'height', 'orig'];
 const FIT_LABEL = { contain: 'Fit', width: 'Wide', height: 'Tall', orig: '1:1' };
 
 const queueSel = $('queueselect'), queueHead = $('queuehead');
@@ -62,7 +61,7 @@ async function renderQueue() {
   });
   queueSel.value = String(cur);
   try {
-    const recs = (await idb.all()).filter(it => isBookRec(it));
+    const recs = await bookRecs();
     if (gen !== queueGen || queueFor !== q) return;
     const unique = new Map();
     for (const r of recs) {
@@ -207,8 +206,7 @@ btnInstall.onclick = async () => {
 };
 $('btnClearRecents').onclick = async () => {
   try {
-    const items = await idb.all();
-    for (const it of items.filter(x => isBookRec(x))) await forgetRecent(it);
+    for (const it of await bookRecs()) await forgetRecent(it);
   } catch { }
   renderRecents();
 };
@@ -250,8 +248,14 @@ $('btnReset').onclick = async () => {
 // same mapping as the arrow keys and tap zones
 $('btnPrev').onclick = () => S.dir === 'rtl' ? next() : prev();
 $('btnNext').onclick = () => S.dir === 'rtl' ? prev() : next();
+// pointer drags dispatch input per move; each show() decodes, so collapse
+// the burst to the latest position once the hand pauses
+let slideT = 0;
 slider.addEventListener('input', () => {
-  if (S.layout === 'flow') scrollToPage(+slider.value, true); else show(+slider.value);
+  clearTimeout(slideT);
+  slideT = setTimeout(() => {
+    if (S.layout === 'flow') scrollToPage(+slider.value, true); else show(+slider.value);
+  }, 60);
 });
 export function setFit(f) {
   S.fit = f; saveSettings(); syncPanel();
@@ -283,7 +287,6 @@ function setDir(d) {
 }
 $('btnDir').onclick = () => setDir(S.dir === 'rtl' ? 'ltr' : 'rtl');
 
-const LAYOUTS = ['single', 'double', 'flow'];
 export function setLayout(l) {
   if (S.layout === 'flow' && l !== 'flow') { exitFlow(); V.zoom = 1; }
   S.layout = l; saveSettings(); syncPanel();
@@ -699,44 +702,6 @@ function menuKeys(e, menu) {
   if (nextIdx >= 0) items[nextIdx].focus();
   if (k !== 'Enter' && k !== ' ') e.preventDefault();
 }
-function gridKeys(e) {
-  const cells = [...gridEl.querySelectorAll('.gcell')].filter(b => b.getClientRects().length);
-  if (!cells.length) return;
-  const curEl = document.activeElement && document.activeElement.closest
-    ? document.activeElement.closest('.gcell') : null;
-  const cur = cells.indexOf(curEl);
-  const k = e.key;
-  let pick = -1;
-  if (k === 'Home') pick = 0;
-  else if (k === 'End') pick = cells.length - 1;
-  else if (k === 'PageDown' || k === 'PageUp') {
-    gridEl.scrollBy({ top: (k === 'PageDown' ? 1 : -1) * gridEl.clientHeight * .85 });
-  } else if (/^Arrow/.test(k)) {
-    if (cur < 0) pick = 0;
-    else {
-      const r = cells[cur].getBoundingClientRect();
-      const cx = r.left + r.width / 2, cy = r.top + r.height / 2;
-      const dx = k === 'ArrowLeft' ? -1 : k === 'ArrowRight' ? 1 : 0;
-      const dy = k === 'ArrowUp' ? -1 : k === 'ArrowDown' ? 1 : 0;
-      let best = Infinity;
-      cells.forEach((cell, j) => {
-        if (j === cur) return;
-        const q = cell.getBoundingClientRect();
-        const x = q.left + q.width / 2, y = q.top + q.height / 2;
-        if (dx < 0 && x >= cx - 2) return;
-        if (dx > 0 && x <= cx + 2) return;
-        if (dy < 0 && y >= cy - 2) return;
-        if (dy > 0 && y <= cy + 2) return;
-        const major = dx ? Math.abs(x - cx) : Math.abs(y - cy);
-        const minor = dx ? Math.abs(y - cy) : Math.abs(x - cx);
-        const score = major + minor * 3;
-        if (score < best) { best = score; pick = j; }
-      });
-    }
-  }
-  if (pick >= 0) cells[pick].focus();
-  if (k !== 'Enter' && k !== ' ') e.preventDefault();
-}
 window.addEventListener('keydown', e => {
   const tag = e.target && e.target.tagName;
   // real text fields keep every key
@@ -752,7 +717,7 @@ window.addEventListener('keydown', e => {
     infoEl.classList.contains('on') || gridEl.classList.contains('on');
   if (modal) {
     if (k === 'Escape') { closeHelp(); closeInfo(); closeGrid(); }
-    else if (gridEl.classList.contains('on')) gridKeys(e);
+    else if (gridEl.classList.contains('on')) gridKey(e);
     return;
   }
   if (tag === 'INPUT' && e.target.type === 'range' && NAV_KEYS.has(k)) return;

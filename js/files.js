@@ -5,8 +5,8 @@ import { archive, clearBook, clearRecentHandle, comicTitle, fileKey, pages, setB
 import { decodeAt, drawRotated, resetDecode } from './decode.js';
 import { enterFlow, exitFlow, resetFlow } from './flow.js';
 import { resetPairs } from './layout.js';
-import { forgetRecent, isBookRec, rememberRecent, renderRecents } from './recents.js';
-import { S } from './settings.js';
+import { bookRecs, forgetRecent, rememberRecent, renderRecents } from './recents.js';
+import { FITS, LAYOUTS, S } from './settings.js';
 import { V, bumpOpenSeq, bumpShowGen, openSeq, setBmarks } from './state.js';
 import { closeGrid, drawTicks, hideThumb, prefetchThumbs, resetThumbs } from './thumbs.js';
 import { syncPanel, wake } from './ui.js';
@@ -64,8 +64,6 @@ function cacheFile(fk, file, memoryBacked) {
   }
   fileCacheBytes = Math.max(0, fileCacheBytes);
 }
-const LAYOUTS = ['single', 'double', 'flow'], FITS = ['contain', 'width', 'height', 'orig'];
-
 async function makeCoverThumb(fk) {
   try {
     const bmp = await decodeAt(0, 360, false, 0);   // decodeAt ensures dims itself
@@ -126,26 +124,7 @@ export async function openFile(file, h = null, opts = {}) {
     slider.max = pages.length - 1;
     slider.disabled = false;
     drawTicks();
-    V.idx = Math.min(pages.length - 1, Math.max(0, +ls.get('mreader.pos.' + fileKey, 0) || 0));
-    if (opts.toEnd) V.idx = pages.length - 1;
-    if (Number.isInteger(opts.start)) V.idx = Math.max(0, Math.min(pages.length - 1, opts.start));
-    const rv = ((+ls.get('mreader.rot.' + fileKey, 0) || 0) % 360 + 360) % 360;
-    V.rot = [0, 90, 180, 270].includes(rv) ? rv : 0;
-    const sd = ls.get('mreader.dir.' + fileKey, '');
-    if (sd === 'rtl' || sd === 'ltr') S.dir = sd;
-    else if (arc.dirHint === 'rtl' || arc.dirHint === 'ltr') S.dir = arc.dirHint;
-    // the last book may have been in scroll layout while this one is not
-    const wasFlow = S.layout === 'flow';
-    const sl = ls.get('mreader.layout.' + fileKey, '');
-    if (LAYOUTS.includes(sl)) S.layout = sl;
-    const sf = ls.get('mreader.fit.' + fileKey, '');
-    if (FITS.includes(sf)) S.fit = sf;
-    const so = ls.get('mreader.off.' + fileKey, '');
-    if (so === 'on' || so === 'off') S.pairshift = so;
-    const sc = ls.get('mreader.crop.' + fileKey, '');
-    if (sc === 'on' || sc === 'off') S.crop = sc;
-    const sw = ls.get('mreader.wtn.' + fileKey, '');
-    if (sw === 'on' || sw === 'off') S.webtoon = sw;
+    const wasFlow = restorePerFile(arc, opts);
     if (wasFlow && S.layout !== 'flow') exitFlow();
     syncPanel();
     // stored zoom applies at open even when Zoom Reset is on: resets only
@@ -163,6 +142,32 @@ export async function openFile(file, h = null, opts = {}) {
   } catch (e) {
     if (seq === openSeq) toast(e.message || 'Failed to open file');
   }
+}
+
+// per-file view state lives in localStorage under the file key; every read
+// is defensive because the values can be hand-edited or from an older build
+function restorePerFile(arc, opts) {
+  V.idx = Math.min(pages.length - 1, Math.max(0, +ls.get('mreader.pos.' + fileKey, 0) || 0));
+  if (opts.toEnd) V.idx = pages.length - 1;
+  if (Number.isInteger(opts.start)) V.idx = Math.max(0, Math.min(pages.length - 1, opts.start));
+  const rv = ((+ls.get('mreader.rot.' + fileKey, 0) || 0) % 360 + 360) % 360;
+  V.rot = [0, 90, 180, 270].includes(rv) ? rv : 0;
+  const sd = ls.get('mreader.dir.' + fileKey, '');
+  if (sd === 'rtl' || sd === 'ltr') S.dir = sd;
+  else if (arc.dirHint === 'rtl' || arc.dirHint === 'ltr') S.dir = arc.dirHint;
+  // the last book may have been in scroll layout while this one is not
+  const wasFlow = S.layout === 'flow';
+  const sl = ls.get('mreader.layout.' + fileKey, '');
+  if (LAYOUTS.includes(sl)) S.layout = sl;
+  const sf = ls.get('mreader.fit.' + fileKey, '');
+  if (FITS.includes(sf)) S.fit = sf;
+  const so = ls.get('mreader.off.' + fileKey, '');
+  if (so === 'on' || so === 'off') S.pairshift = so;
+  const sc = ls.get('mreader.crop.' + fileKey, '');
+  if (sc === 'on' || sc === 'off') S.crop = sc;
+  const sw = ls.get('mreader.wtn.' + fileKey, '');
+  if (sw === 'on' || sw === 'off') S.webtoon = sw;
+  return wasFlow;
 }
 
 function firstRunHint() {
@@ -298,7 +303,7 @@ window.addEventListener('pointerdown', e => {
 }, { passive: true });
 async function queueResumeIndex(q) {
   try {
-    const recs = (await idb.all()).filter(it => isBookRec(it) && !it.hidden)
+    const recs = (await bookRecs()).filter(it => !it.hidden)
       .sort((a, b) => (+b.ts || 0) - (+a.ts || 0));
     if (!recs.length) return 0;
     let best = 0, bestTs = 0;
@@ -343,14 +348,14 @@ export async function openDir(dir) {
 }
 // a batch of dropped files: handles, recursive { h, path } entries, or loose
 // { name, getFile } entries, opened in path order
-export function openQueue(list) {
+export async function openQueue(list) {
   if (!list.length) return toast('Not a comic archive');
   const qh = x => x.h || x, qp = x => x.path || x.name || (x.h && x.h.name) || '';
   if (list.length === 1) return openHandle(qh(list[0]));
   const sorted = [...list].sort((a, b) => natcmp(qp(a), qp(b)));
   const q = setDirQueue(sorted.map(qh), sorted.map(qp));
   toast(`${q.length} books queued`, 2000);
-  openHandle(q[0]);
+  openHandle(q[await queueResumeIndex(q)]);
 }
 
 // a picked folder's handle goes in IndexedDB so series navigation survives
@@ -373,6 +378,6 @@ export async function openHandle(h, toEnd) {
     const f = await h.getFile();
     // loose entries are not file handles: they land on the shelf as nohandle
     // records and come back through the repick flow
-    openFile(f, h.loose ? null : h, { toEnd: !!toEnd, qitem: h });
+    openFile(f, h.loose ? null : h, { toEnd: !!toEnd, qitem: h, fk: h.fk });
   } catch (e) { toast(e.message); }
 }

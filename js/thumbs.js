@@ -284,24 +284,193 @@ slider.addEventListener('pointerleave', () => {
   drawTicks();
 });
 
-// all-pages grid: thumb each cell only once it scrolls near the viewport
+// all-pages grid: one grid per row of spreads, but only rows near the
+// viewport are mounted; spacer divs keep the scroll height honest so a
+// 2000-page book does not mean 2000 live buttons
 export const gridEl = $('grid'), gridWrap = gridEl.querySelector('.gridwrap');
 const gridXBtn = $('btnGridX');
-let gridIO = null, gridBuildGen = 0, gridPrev = null;
+const topSp = document.createElement('div'), botSp = document.createElement('div');
+const gridState = { items: [], rows: [], ncols: 0, m0: -1, m1: -1, ro: null, focusGi: -1 };
+let gridIO = null, gridPrev = null, gridScrollRAF = 0;
+let gridRowH = 0, gridPitch = 0, gridColW = 0, gridWrapW = 0;
+const GRID_COL_MIN = 110, GRID_GAP = 10, GRID_ROWGAP = 14, GRID_OVERSCAN = 8;
 // the close button is fixed to the viewport; push it clear of the grid's
 // scrollbar, which only takes layout space on non-overlay scrollbars
 export function gridXPos() {
   gridXBtn.style.right =
     `calc(max(12px, env(safe-area-inset-right)) + ${gridEl.offsetWidth - gridEl.clientWidth}px)`;
 }
+const gridColCount = w => Math.max(1, Math.floor((w + GRID_GAP) / (GRID_COL_MIN + GRID_GAP)));
+
+// css grid sparse flow packs rows left to right and never backtracks, so a
+// span-2 cell that does not fit closes the row and leaves at most one hole
+function buildGrid() {
+  const cur = spreadIdxs(V.idx);
+  const grpMode = spreadMode() && pairs;
+  const w = gridWrap.clientWidth || Math.max(0, gridEl.clientWidth - 32) || 800;
+  const ncols = gridColCount(w);
+  const items = [], rows = [];
+  let row = null, col = 0;
+  for (let i = 0; i < pages.length;) {
+    const grp = grpMode ? pairs[pairOf[i]] : [i];
+    const d = rotatedDims(grp[0]);
+    const multi = grp.length > 1;
+    const span = Math.min(multi || (grpMode && d.w > d.h) ? 2 : 1, ncols);
+    if (!row || span > ncols - col) { row = []; rows.push(row); col = 0; }
+    const it = { grp, multi, wide: span === 2, span, gi: items.length,
+      cur: grp.some(p => cur.includes(p)), r: rows.length - 1, c: col };
+    row.push(it); items.push(it); col += span;
+    i += grp.length;
+  }
+  gridState.items = items; gridState.rows = rows; gridState.ncols = ncols;
+  gridWrapW = gridWrap.clientWidth || w;
+  gridColW = (gridWrapW - (ncols - 1) * GRID_GAP) / ncols;
+}
+
+function buildCell(it) {
+  const grp = it.grp;
+  const b = document.createElement('button');
+  b.className = 'gcell' + (it.wide ? ' wide' : '') + (it.multi ? ' multi' : '') +
+    (it.cur ? ' cur' : '');
+  b.dataset.i = grp.join(',');
+  b.dataset.gi = it.gi;
+  b.title = grp.map(p => pages[p]).join(', ');
+  const lo = Math.min(...grp) + 1, hi = Math.max(...grp) + 1;
+  b.innerHTML = `<span class="gt"></span><span class="gl">${lo === hi ? 'Page ' + lo : `Pages ${lo}-${hi}`}</span>`;
+  b.onclick = () => {
+    closeGrid();
+    actions.jump(grp[0]);
+  };
+  return b;
+}
+
+function setSpacers(r0, r1) {
+  topSp.style.height = r0 * gridPitch + 'px';
+  botSp.style.height = (gridState.rows.length - r1) * gridPitch + 'px';
+}
+function mountWindow(r0, r1) {
+  r0 = Math.max(0, Math.min(r0, gridState.rows.length));
+  r1 = Math.max(r0, Math.min(r1, gridState.rows.length));
+  const same = r0 === gridState.m0 && r1 === gridState.m1;
+  gridState.m0 = r0; gridState.m1 = r1;
+  setSpacers(r0, r1);
+  if (same) return;
+  const els = [];
+  for (let r = r0; r < r1; r++) {
+    const rowEl = document.createElement('div');
+    rowEl.className = 'grow';
+    for (const it of gridState.rows[r]) rowEl.appendChild(buildCell(it));
+    els.push(rowEl);
+  }
+  gridWrap.replaceChildren(topSp, ...els, botSp);
+  gridIO.disconnect();
+  gridWrap.querySelectorAll('.gcell').forEach(b => gridIO.observe(b));
+  // a rebuild drops the focused button; hand focus back to the same page
+  const fgi = gridState.focusGi;
+  if (fgi >= 0 && fgi < gridState.items.length && !gridEl.contains(document.activeElement)) {
+    const fb = gridWrap.querySelector(`.gcell[data-gi="${fgi}"]`);
+    if (fb) fb.focus({ preventScroll: true });
+  }
+}
+function visibleRows() {
+  const r0 = Math.max(0, Math.floor(gridEl.scrollTop / gridPitch) - GRID_OVERSCAN);
+  const r1 = Math.min(gridState.rows.length,
+    Math.ceil((gridEl.scrollTop + gridEl.clientHeight) / gridPitch) + GRID_OVERSCAN);
+  return [r0, r1];
+}
+function syncWindow(force) {
+  if (!gridPitch || !gridState.rows.length) return;
+  const [r0, r1] = visibleRows();
+  if (!force && r0 >= gridState.m0 + 2 && r1 <= gridState.m1 - 2) return;
+  mountWindow(r0, r1);
+}
+function onGridScroll() {
+  if (gridScrollRAF) return;
+  gridScrollRAF = requestAnimationFrame(() => { gridScrollRAF = 0; syncWindow(); });
+}
+function measureGrid() {
+  const rowEl = gridWrap.querySelector('.grow');
+  if (rowEl) {
+    gridRowH = rowEl.offsetHeight;
+    gridPitch = gridRowH + GRID_ROWGAP;
+  }
+  gridWrapW = gridWrap.clientWidth || gridWrapW;
+  gridColW = (gridWrapW - (gridState.ncols - 1) * GRID_GAP) / gridState.ncols;
+  setSpacers(gridState.m0, gridState.m1);
+}
+function rebuildGrid() {
+  buildGrid();
+  gridState.m0 = gridState.m1 = -1;
+  syncWindow(true);
+  measureGrid();
+}
+function onGridResize() {
+  const n = gridColCount(gridWrap.clientWidth || Math.max(0, gridEl.clientWidth - 32) || 800);
+  if (n === gridState.ncols) { measureGrid(); return; }
+  rebuildGrid();
+}
+// virtual geometry for arrow-key nav: same scoring as before but computed
+// from row/col instead of reading rects, so unmounted cells still navigate
+function cellGeom(it) {
+  const w = it.span * gridColW + (it.span - 1) * GRID_GAP;
+  return { x: it.c * (gridColW + GRID_GAP) + w / 2, y: it.r * gridPitch + gridRowH / 2 };
+}
+function gridFocus(gi) {
+  const it = gridState.items[gi];
+  if (!it || !gridPitch) return;
+  const target = Math.max(0, it.r * gridPitch - (gridEl.clientHeight - gridRowH) / 2);
+  if (Math.abs(gridEl.scrollTop - target) > 1) gridEl.scrollTop = target;
+  syncWindow(true);
+  const b = gridEl.querySelector(`.gcell[data-gi="${gi}"]`);
+  if (b) b.focus({ preventScroll: true });
+}
+export function gridKey(e) {
+  const items = gridState.items;
+  if (!items.length) return;
+  const k = e.key;
+  let pick = -1;
+  if (k === 'Home') pick = 0;
+  else if (k === 'End') pick = items.length - 1;
+  else if (k === 'PageDown' || k === 'PageUp') {
+    gridEl.scrollBy({ top: (k === 'PageDown' ? 1 : -1) * gridEl.clientHeight * .85 });
+  } else if (/^Arrow/.test(k)) {
+    const ae = document.activeElement;
+    let gi = NaN;
+    if (ae && ae.dataset && ae.dataset.gi !== undefined) gi = +ae.dataset.gi;
+    if (!Number.isInteger(gi) || gi < 0 || gi >= items.length) gi = gridState.focusGi;
+    const cur = Number.isInteger(gi) && gi >= 0 && gi < items.length ? gi : -1;
+    if (cur < 0) pick = 0;
+    else {
+      const r = cellGeom(items[cur]);
+      const cx = r.x, cy = r.y;
+      const dx = k === 'ArrowLeft' ? -1 : k === 'ArrowRight' ? 1 : 0;
+      const dy = k === 'ArrowUp' ? -1 : k === 'ArrowDown' ? 1 : 0;
+      let best = Infinity;
+      for (let j = 0; j < items.length; j++) {
+        if (j === cur) continue;
+        const q = cellGeom(items[j]);
+        const x = q.x, y = q.y;
+        if (dx < 0 && x >= cx - 2) continue;
+        if (dx > 0 && x <= cx + 2) continue;
+        if (dy < 0 && y >= cy - 2) continue;
+        if (dy > 0 && y <= cy + 2) continue;
+        const major = dx ? Math.abs(x - cx) : Math.abs(y - cy);
+        const minor = dx ? Math.abs(y - cy) : Math.abs(x - cx);
+        const score = major + minor * 3;
+        if (score < best) { best = score; pick = j; }
+      }
+    }
+  }
+  if (pick >= 0) gridFocus(pick);
+  if (k !== 'Enter' && k !== ' ') e.preventDefault();
+}
 export function openGrid() {
-  if (!pages.length) return;
+  if (!pages.length || gridEl.classList.contains('on')) return;
   gridPrev = document.activeElement;
   gridEl.classList.add('on');
   $('btnGrid').setAttribute('aria-expanded', 'true');
   modalInert(true);
   gridXPos();
-  gridWrap.replaceChildren();
   gridEl.scrollTop = 0;
   gridIO && gridIO.disconnect();
   gridIO = new IntersectionObserver(es => {
@@ -330,44 +499,21 @@ export function openGrid() {
       }).catch(() => {});
     }
   }, { root: gridEl, rootMargin: '100%' });
-  const cur = spreadIdxs(V.idx);
-  const grpMode = spreadMode() && pairs;
-  // one button per spread adds up on huge books; fill in batches
-  const gen = ++gridBuildGen;
-  let i = 0;
-  const step = () => {
-    if (gen !== gridBuildGen) return;
-    const end = Math.min(pages.length, i + 250);
-    for (; i < end;) {
-      const grp = grpMode ? pairs[pairOf[i]] : [i];
-      const d = rotatedDims(grp[0]);
-      const multi = grp.length > 1;
-      const wide = multi || (grpMode && d.w > d.h);
-      const b = document.createElement('button');
-      b.className = 'gcell' + (wide ? ' wide' : '') + (multi ? ' multi' : '') +
-        (grp.some(p => cur.includes(p)) ? ' cur' : '');
-      b.dataset.i = grp.join(',');
-      b.title = grp.map(p => pages[p]).join(', ');
-      const lo = Math.min(...grp) + 1, hi = Math.max(...grp) + 1;
-      b.innerHTML = `<span class="gt"></span><span class="gl">${lo === hi ? 'Page ' + lo : `Pages ${lo}-${hi}`}</span>`;
-      b.onclick = () => {
-        closeGrid();
-        actions.jump(grp[0]);
-      };
-      gridWrap.appendChild(b);
-      gridIO.observe(b);
-      if (!focused && b.classList.contains('cur')) {
-        focused = true;
-        b.focus({ preventScroll: true });
-        b.scrollIntoView({ block: 'center' });
-      }
-      i += grp.length;
-    }
-    if (i < pages.length) { setTimeout(step, 0); return; }
-    if (!focused) gridEl.querySelector('.gcell')?.focus({ preventScroll: true });
-  };
-  let focused = false;
-  step();
+  buildGrid();
+  // spacer math needs a pitch before the first row is measured
+  gridPitch = 204; gridRowH = 190;
+  const curIt = gridState.items.find(it => it.cur);
+  const r0 = curIt ? curIt.r : 0;
+  mountWindow(Math.max(0, r0 - 4), Math.min(gridState.rows.length, r0 + 16));
+  measureGrid();
+  const target = Math.max(0, r0 * gridPitch - (gridEl.clientHeight - gridRowH) / 2);
+  if (Math.abs(gridEl.scrollTop - target) > 1) gridEl.scrollTop = target;
+  syncWindow(true);
+  const b = gridEl.querySelector(curIt ? `.gcell[data-gi="${curIt.gi}"]` : '.gcell');
+  if (b) b.focus({ preventScroll: true });
+  gridEl.addEventListener('scroll', onGridScroll);
+  gridState.ro = new ResizeObserver(onGridResize);
+  gridState.ro.observe(gridEl);
 }
 export function closeGrid() {
   if (!gridEl.classList.contains('on')) return;
@@ -376,13 +522,23 @@ export function closeGrid() {
   modalInert(false);
   gridIO && gridIO.disconnect();
   gridIO = null;
+  gridState.ro && gridState.ro.disconnect();
+  gridState.ro = null;
+  gridEl.removeEventListener('scroll', onGridScroll);
+  cancelAnimationFrame(gridScrollRAF); gridScrollRAF = 0;
   gridWrap.replaceChildren();
-  gridBuildGen++;
+  gridState.items = []; gridState.rows = [];
+  gridState.m0 = gridState.m1 = -1;
+  gridState.focusGi = -1;
   gridXBtn.style.right = '';
   if (gridPrev && gridPrev.isConnected) gridPrev.focus();
   gridPrev = null;
 }
 trapTab(gridEl);
+gridEl.addEventListener('focusin', e => {
+  const b = e.target.closest && e.target.closest('.gcell');
+  if (b) gridState.focusGi = +b.dataset.gi;
+});
 $('btnGrid').onclick = openGrid;
 $('btnGridX').onclick = closeGrid;
 

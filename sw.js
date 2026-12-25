@@ -58,15 +58,20 @@ async function receiveShare(req) {
   const home = new URL('./', self.registration.scope).href;
   try {
     const fd = await req.formData();
-    const f = fd.getAll('file').find(v => v && typeof v === 'object' && 'name' in v);
-    if (f) {
+    const files = fd.getAll('file').filter(v => v && typeof v === 'object' && 'name' in v);
+    if (files.length) {
       const c = await caches.open(SHARE);
       for (const old of await c.keys()) await c.delete(old);
-      await c.put(new URL('shared-file', self.registration.scope).href,
-        new Response(f, { headers: {
-          'x-name': encodeURIComponent(f.name),
-          'x-ts': String(Date.now()),
-        } }));
+      const ts = String(Date.now());
+      const entries = [];
+      for (let i = 0; i < files.length; i++) {
+        const f = files[i];
+        entries.push({ name: f.name, type: f.type, size: f.size });
+        await c.put(new URL(`shared-file-${i}`, self.registration.scope).href,
+          new Response(f, { headers: { 'x-ts': ts } }));
+      }
+      await c.put(new URL('shared-manifest', self.registration.scope).href,
+        new Response(JSON.stringify(entries), { headers: { 'x-ts': ts } }));
     }
   } catch { }
   return Response.redirect(home + '?shared=1', 303);

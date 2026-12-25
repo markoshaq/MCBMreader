@@ -129,6 +129,7 @@ export function enterFlow() {
 
 export function exitFlow() {
   flowKeyStop();
+  clearTimeout(flowSaveTimer);
   flow.classList.remove('on');
   stage.style.display = '';
 }
@@ -241,6 +242,17 @@ export function flowZoomAt(z) {
 }
 export function flowZoom(dy) { flowZoomAt(V.zoom * Math.exp(-dy * 0.0018)); }
 
+// a fling crosses pages faster than frames; savePos writes localStorage
+// twice per call, so persist at most every 400ms plus once at scroll end
+let flowSaveT = 0, flowSaveTimer = 0;
+function flowSavePos() {
+  const now = performance.now();
+  if (now - flowSaveT >= 400) { flowSaveT = now; savePos(); return; }
+  clearTimeout(flowSaveTimer);
+  flowSaveTimer = setTimeout(() => { flowSaveT = performance.now(); savePos(); },
+    400 - (now - flowSaveT));
+}
+
 flow.addEventListener('scroll', () => {
   if (S.layout !== 'flow' || flowState.built !== pages.length) return;
   const top = flow.scrollTop + flow.clientHeight / 3;
@@ -250,11 +262,12 @@ flow.addEventListener('scroll', () => {
     const mid = (lo + hi) >> 1;
     if (kids[mid].offsetTop <= top) { cur = mid; lo = mid + 1; } else hi = mid - 1;
   }
-  if (cur !== V.idx) { V.idx = cur; pageLabel(); savePos(); }
+  if (cur !== V.idx) { V.idx = cur; pageLabel(); flowSavePos(); }
 });
 
 export function resetFlow() {
   flowState.built = 0; flowBuildGen++; flowWPass++;
   flowState.io && flowState.io.disconnect();
   flowcol.replaceChildren();
+  clearTimeout(flowSaveTimer);
 }

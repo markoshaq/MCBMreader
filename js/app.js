@@ -75,8 +75,13 @@ async function remoteHash(text) {
 }
 if (srcParam) {
   const seq = openSeq;
-  fetch(srcParam)
+  // bound the wait for response headers; once they arrive the body streams
+  // unbounded so big files on slow links are not cut off mid-download
+  const ac = new AbortController();
+  const t = setTimeout(() => ac.abort(), 30000);
+  fetch(srcParam, { signal: ac.signal })
     .then(async r => {
+      clearTimeout(t);
       if (!r.ok) throw new Error(`HTTP ${r.status}`);
       // content-length warns before the body is buffered; chunked
       // responses fall back to checking the blob size after
@@ -99,15 +104,55 @@ if (srcParam) {
       try { name = decodeURIComponent(new URL(srcParam, location.href).pathname.split('/').pop()) || name; } catch { }
       openFile(new File([b], name), null, { start: startPage, fk });
     })
-    .catch(e => toast(`Could not load remote file: ${e.message}`));
+    .catch(e => {
+      clearTimeout(t);
+      toast(e.name === 'AbortError' ? 'Remote file timed out' :
+        `Could not load remote file: ${e.message}`);
+    });
 }
 
-// share target: the service worker parks the shared file in a cache and redirects here
+// share target: the service worker parks the shared file(s) in a cache and
+// redirects here; a manifest lists them so multi-file shares are not dropped
 if (sharedParam) {
   history.replaceState(null, '', location.pathname);
   const seq = openSeq;
   (async () => {
     const c = await caches.open('mreader-share');
+    const manUrl = new URL('shared-manifest', location.href).href;
+    const man = await c.match(manUrl);
+    let entries = null;
+    if (man) {
+      await c.delete(manUrl);
+      try { entries = await man.json(); } catch { }
+    }
+    if (Array.isArray(entries) && entries.length) {
+      const files = [];
+      for (let i = 0; i < entries.length; i++) {
+        const e = entries[i] || {};
+        const u = new URL(`shared-file-${i}`, location.href).href;
+        const r = await c.match(u);
+        if (!r) continue;
+        await c.delete(u);
+        const b = await r.blob();
+        const name = typeof e.name === 'string' && e.name ? e.name : `shared-${i}.cbz`;
+        const hash = await fileContentHash(b);
+        files.push({ name, blob: b, hash });
+      }
+      if (!files.length) return toast('The shared file was not received');
+      if (openSeq !== seq) return;
+      if (files.length === 1) {
+        const { name, blob: b, hash } = files[0];
+        openFile(new File([b], name), null, { fk: `shared:${name}:${b.size}:${hash}` });
+      } else {
+        openQueue(files.map(({ name, blob: b, hash }) => ({
+          name, path: name, loose: true,
+          getFile: () => Promise.resolve(new File([b], name)),
+          fk: `shared:${name}:${b.size}:${hash}`,
+        })));
+      }
+      return;
+    }
+    // shares parked before the manifest format held a single blob
     const url = new URL('shared-file', location.href).href;
     const r = await c.match(url);
     if (!r) return toast('The shared file was not received');

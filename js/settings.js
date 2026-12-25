@@ -14,6 +14,7 @@ const DEFAULTS = {
   prog: 'on', sat: 100, tapzone: 'normal', pairshift: 'off', crop: 'off',
   webtoon: 'off', fkeyspeed: 5, stretch: 'off',
 };
+export const LAYOUTS = ['single', 'double', 'flow'], FITS = ['contain', 'width', 'height', 'orig'];
 export function copySettings(dst, src) {
   if (!src || typeof src !== 'object') return;
   for (const [k, v] of Object.entries(src))
@@ -27,8 +28,8 @@ normalizeSettings();
 // outside the known values falls back to its default
 export function normalizeSettings() {
   for (const [k, vs, d] of [
-    ['fit', ['contain', 'width', 'height', 'orig'], 'contain'],
-    ['layout', ['single', 'double', 'flow'], 'single'],
+    ['fit', FITS, 'contain'],
+    ['layout', LAYOUTS, 'single'],
     ['dir', ['ltr', 'rtl'], 'ltr'],
     ['wheel', ['zoom', 'page'], 'page'],
     ['bg', ['black', 'dark', 'white'], 'black'],

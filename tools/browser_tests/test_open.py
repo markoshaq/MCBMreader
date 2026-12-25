@@ -34,6 +34,23 @@ def test_modulepreloads_cover_static_import_graph(t):
     assert count == len(seen)
 
 
+def test_sw_shell_js_list_matches_disk(t):
+    sw = open(os.path.join(ROOT, 'sw.js'), encoding='utf-8').read()
+    seg = re.search(r'\.\.\.\[(.*?)\]\.map\(n => ', sw, re.S)
+    assert seg, 'sw.js SHELL module list not found'
+    names = set(re.findall(r"'([^']+)'", seg.group(1)))
+    disk = {f[:-3] for f in os.listdir(os.path.join(ROOT, 'js')) if f.endswith('.js')}
+    assert names == disk, f'SHELL js list {sorted(names)} vs js/ {sorted(disk)}'
+    assert "'test-nofsa.js'" in sw
+
+
+def test_nofsa_page_stays_in_sync(t):
+    a = open(os.path.join(ROOT, 'index.html'), encoding='utf-8').read()
+    b = open(os.path.join(ROOT, 'test-nofsa.html'), encoding='utf-8').read()
+    b = b.replace('<script src="test-nofsa.js"></script>\n', '', 1)
+    assert a == b, 'test-nofsa.html drifted from index.html'
+
+
 def test_open_cbz_mixed(t):
     t.open_fixture('A_mixed.cbz', 12)
     t.wait_label('1/12')

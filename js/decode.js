@@ -495,7 +495,7 @@ export async function ensureAllDims() {
         if (archive !== arc || run !== idxRuns) return;
         const i = next++;
         await ensureDims(i).catch(() => {})
-          .then(() => { done++; paint(); });
+          .then(() => { done++; paint(); if (done % 20 === 0) flushDims(); });
         await new Promise(r => setTimeout(r, 0));
       }
     });

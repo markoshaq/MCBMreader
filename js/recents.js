@@ -14,11 +14,27 @@ export async function rememberRecent() {
 export const isBookRec = it => it && typeof it.name === 'string' && it.name &&
   (it.nohandle === true || (it.handle && it.handle.kind === 'file'));
 
+// idb.all() would also pull dim:/crop: JSON and the homebg blob; recents
+// only ever need book records, so fetch keys and get the plausible ones
+const BOOK_SKIP = /^(dim:|crop:)/;
+export async function bookRecs() {
+  const ks = await idb.keys();
+  const out = [];
+  await Promise.all(ks.map(async k => {
+    if (typeof k !== 'string' || BOOK_SKIP.test(k) || k === 'homebg' || k === 'dirqueue') return;
+    try {
+      const v = await idb.get(k);
+      if (isBookRec(v)) out.push(v);
+    } catch { }
+  }));
+  return out;
+}
+
 // recents and their persisted page thumbs grow forever otherwise;
 // keep the newest 50 books and drop their t: thumb keys with them
 export async function pruneRecents() {
   try {
-    const books = (await idb.all()).filter(it => isBookRec(it))
+    const books = (await bookRecs())
       .sort((a, b) => (+b.ts || 0) - (+a.ts || 0));
     const stale = books.slice(50);
     if (!stale.length) return;
@@ -125,11 +141,11 @@ export async function renderRecents() {
   const gen = ++renderGen;
   const pr = $('panelrecents'), hr = $('hiddenrecents');
   let all = [];
-  try { all = await idb.all(); } catch { return; }
+  try { all = await bookRecs(); } catch { return; }
   if (gen !== renderGen) return;
   pr.replaceChildren();
   hr.replaceChildren();
-  const hidden = all.filter(it => isBookRec(it) && it.hidden)
+  const hidden = all.filter(it => it.hidden)
     .sort((a, b) => (+b.ts || 0) - (+a.ts || 0)).slice(0, 20);
   if (hidden.length) {
     const h = document.createElement('div');
@@ -149,7 +165,7 @@ export async function renderRecents() {
       hr.appendChild(row);
     }
   }
-  const items = all.filter(it => isBookRec(it) && !it.hidden)
+  const items = all.filter(it => !it.hidden)
     .sort((a, b) => (+b.ts || 0) - (+a.ts || 0)).slice(0, 50);
   const lib = $('recents').querySelector('.lib');
   lib.replaceChildren();
@@ -253,8 +269,8 @@ export async function reopenLast() {
   if (!('showOpenFilePicker' in window)) return;
   const seq = openSeq;
   let items = [];
-  try { items = await idb.all(); } catch { return; }
-  const it = items.filter(it => it && !it.hidden && it.handle && it.handle.kind === 'file')
+  try { items = await bookRecs(); } catch { return; }
+  const it = items.filter(it => !it.hidden && it.handle && it.handle.kind === 'file')
     .sort((a, b) => (+b.ts || 0) - (+a.ts || 0))[0];
   if (!it) return;
   try {

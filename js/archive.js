@@ -215,7 +215,71 @@ export async function imageSize(blob) {
       return { w, h, exif };
     }
   }
-  return null;  // avif, tiff, oddballs: caller falls back to a full decode
+  const av = isobmffDims(head, dv);
+  if (av) return av;
+  const tf = tiffDims(head, dv);
+  if (tf) return tf;
+  return null;  // oddballs: caller falls back to a full decode
+}
+
+// ISOBMFF (avif, heic): meta > iprp > ipco > ispe carries the stored pixel
+// dims, so avif pages do not need a full decode just to measure them
+function isobmffDims(head, dv) {
+  if (head.length < 16 || dv.getUint32(4) !== 0x66747970) return null;   // 'ftyp'
+  const be32 = o => dv.getUint32(o);
+  let best = null;
+  const walk = (s, e, fn) => {
+    let o = s;
+    while (o + 8 <= e) {
+      let size = be32(o), hdr = 8;
+      if (size === 1) { if (o + 16 > e) return; size = Number(dv.getBigUint64(o + 8)); hdr = 16; }
+      else if (size === 0) size = e - o;
+      if (size < hdr || o + size > e) return;
+      fn(be32(o + 4), o + hdr, o + size);
+      o += size;
+    }
+  };
+  const ispe = (s, e) => {
+    if (e - s < 12) return;
+    const w = be32(s + 4), h = be32(s + 8);
+    if (w > 0 && h > 0 && w < 100000 && h < 100000 && (!best || w * h > best.w * best.h))
+      best = { w, h };
+  };
+  walk(0, head.length, (t, s, e) => {
+    if (t !== 0x6d657461) return;                    // 'meta' is a FullBox
+    walk(s + 4, e, (t2, s2, e2) => {
+      if (t2 !== 0x69707270) return;                // 'iprp'
+      walk(s2, e2, (t3, s3, e3) => {
+        if (t3 === 0x6970636f) walk(s3, e3, ispe);  // 'ipco'
+      });
+    });
+  });
+  return best;
+}
+
+// TIFF: II*/MM* magic, then the IFD's ImageWidth (256) / ImageLength (257)
+// entries; single SHORT or LONG values only, anything else falls through
+function tiffDims(head, dv) {
+  const little = head[0] === 0x49 && head[1] === 0x49;   // 'II'
+  if (!(little || (head[0] === 0x4d && head[1] === 0x4d))) return null;  // 'MM'
+  if (head.length < 8 || dv.getUint16(2, little) !== 42) return null;
+  const ifd = dv.getUint32(4, little);
+  if (ifd + 2 > head.length) return null;
+  const n = dv.getUint16(ifd, little);
+  let w = 0, h = 0;
+  for (let j = 0; j < n && j < 512; j++) {
+    const en = ifd + 2 + j * 12;
+    if (en + 12 > head.length) break;
+    if (dv.getUint32(en + 4, little) !== 1) continue;    // single value only
+    const type = dv.getUint16(en + 2, little);
+    const v = type === 3 ? dv.getUint16(en + 8, little)
+      : type === 4 ? dv.getUint32(en + 8, little) : 0;
+    if (!v) continue;
+    if (dv.getUint16(en, little) === 256) w = v;
+    else if (dv.getUint16(en, little) === 257) h = v;
+    if (w && h) break;
+  }
+  return w > 0 && h > 0 ? { w, h } : null;
 }
 
 // ---------- zip: a module worker owns the file so inflate and ZipCrypto
@@ -463,33 +527,50 @@ async function openPdf(file) {
     }
   } catch { }
   const dimsCache = new Map();
-  // page dicts are expensive to re-fetch; cache the Page objects themselves
-  const pageCache = new Map();
+  // Page proxies pin worker-side resources, so keep a small LRU and destroy
+  // evicted pages; a page with a render or measure in flight is never evicted
+  const pageCache = new Map(), inflight = new Set(), PAGE_CACHE_CAP = 16;
   const getPage = i => {
-    if (!pageCache.has(i)) pageCache.set(i, doc.getPage(i + 1));
-    return pageCache.get(i);
+    let p = pageCache.get(i);
+    if (p) { pageCache.delete(i); pageCache.set(i, p); return p; }
+    p = doc.getPage(i + 1);
+    pageCache.set(i, p);
+    for (const k of pageCache.keys()) {
+      if (pageCache.size <= PAGE_CACHE_CAP) break;
+      if (k === i || inflight.has(k)) continue;
+      const old = pageCache.get(k);
+      pageCache.delete(k);
+      old.then(pg => pg.destroy && pg.destroy()).catch(() => { });
+    }
+    return p;
   };
   return {
     names, comicInfo, vector: true, vectorMaxScale: PDF_MAX_SCALE,
     pageDims: async i => {
       if (!dimsCache.has(i)) {
-        const p = await getPage(i);
-        const v = p.getViewport({ scale: 1 });
-        dimsCache.set(i, { w: Math.round(v.width), h: Math.round(v.height) });
+        inflight.add(i);
+        try {
+          const p = await getPage(i);
+          const v = p.getViewport({ scale: 1 });
+          dimsCache.set(i, { w: Math.round(v.width), h: Math.round(v.height) });
+        } finally { inflight.delete(i); }
       }
       return dimsCache.get(i);
     },
     bitmap: async (i, targetW) => {
-      const p = await getPage(i);
-      const v = p.getViewport({ scale: 1 });
-      const s = Math.min(PDF_MAX_SCALE, targetW / v.width,
-        MAX_DECODE_SIDE / v.width, MAX_DECODE_SIDE / v.height);
-      const vp = p.getViewport({ scale: s });
-      const cv = document.createElement('canvas');
-      cv.width = Math.round(vp.width); cv.height = Math.round(vp.height);
-      await p.render({ canvasContext: cv.getContext('2d'), viewport: vp }).promise;
-      p.cleanup();
-      return cv;
+      inflight.add(i);
+      try {
+        const p = await getPage(i);
+        const v = p.getViewport({ scale: 1 });
+        const s = Math.min(PDF_MAX_SCALE, targetW / v.width,
+          MAX_DECODE_SIDE / v.width, MAX_DECODE_SIDE / v.height);
+        const vp = p.getViewport({ scale: s });
+        const cv = document.createElement('canvas');
+        cv.width = Math.round(vp.width); cv.height = Math.round(vp.height);
+        await p.render({ canvasContext: cv.getContext('2d'), viewport: vp }).promise;
+        p.cleanup();
+        return cv;
+      } finally { inflight.delete(i); }
     },
     close() { doc.destroy(); URL.revokeObjectURL(url); },
   };
