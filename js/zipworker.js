@@ -86,7 +86,8 @@ self.onmessage = async ({ data: m }) => {
       reply({ type: 'data', id: m.id, blob });
     } else if (m.type === 'bitmap') {
       if (typeof createImageBitmap !== 'function') {
-        reply({ type: 'error', id: m.id, message: 'Worker bitmap decode unsupported', unsupported: true });
+        reply({ type: 'error', id: m.id, message: 'Worker bitmap decode unsupported',
+          unsupported: true, capability: true });
         return;
       }
       let blob;
@@ -111,13 +112,20 @@ self.onmessage = async ({ data: m }) => {
           const ctx = cv.getContext('2d');
           ctx.imageSmoothingEnabled = true;
           ctx.imageSmoothingQuality = m.fast ? 'low' : 'high';
-          ctx.drawImage(bmp, 0, 0, cv.width, cv.height);
+          let sx = 0, sy = 0, sw = bmp.width, sh = bmp.height;
+          if (m.crop) {
+            const cropped = bmp.width === m.sw && bmp.height === m.sh;
+            if (!cropped) { sx = m.sx; sy = m.sy; }
+            sw = m.sw; sh = m.sh;
+          }
+          ctx.drawImage(bmp, sx, sy, sw, sh, 0, 0, cv.width, cv.height);
           bmp.close();
           bmp = cv.transferToImageBitmap();
         }
         reply({ type: 'bitmap', id: m.id, bitmap: bmp }, [bmp]);
       } catch (e) {
-        reply({ type: 'error', id: m.id, message: e.message, unsupported: true });
+        reply({ type: 'error', id: m.id, message: e.message, unsupported: true,
+          capability: /^Worker bitmap/.test(e.message || '') });
       }
     }
   } catch (e) {

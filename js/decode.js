@@ -257,13 +257,20 @@ async function decodeSource(i, o, arc) {
     const ctx = cv.getContext('2d');
     ctx.imageSmoothingEnabled = true;
     ctx.imageSmoothingQuality = o.fast ? 'low' : 'high';
-    ctx.drawImage(src, 0, 0, cv.width, cv.height);
+    let sx = 0, sy = 0, sw = src.width, sh = src.height;
+    if (o.crop) {
+      const cropped = src.width === o.sw && src.height === o.sh;
+      if (!cropped) { sx = o.sx; sy = o.sy; }
+      sw = o.sw; sh = o.sh;
+    }
+    ctx.drawImage(src, sx, sy, sw, sh, 0, 0, cv.width, cv.height);
     if (src.close) src.close(); else src.width = 0;
     return cv;
   };
   try {
-    return o.crop ? await createImageBitmap(blob, o.sx, o.sy, o.sw, o.sh, opts)
+    const bmp = o.crop ? await createImageBitmap(blob, o.sx, o.sy, o.sw, o.sh, opts)
       : await createImageBitmap(blob, opts);
+    return scaleSrc(bmp);
   } catch {
     try {
       const bmp = o.crop ? await createImageBitmap(blob, o.sx, o.sy, o.sw, o.sh)
@@ -277,13 +284,15 @@ async function decodeSource(i, o, arc) {
 }
 
 export async function decodeAt(i, targetW, fast, rot = V.rot, c = null, arc = archive) {
-  if (arc.bitmap) {
-    if (!c) return await arc.bitmap(i, targetW);
-    // render the full page wide enough that the kept part lands at targetW
-    const keep = (rot % 180) ? 1 - c.t - c.b : 1 - c.l - c.r;
-    return cropCanvas(await arc.bitmap(i, targetW / keep), c);
-  }
   const d = dims[i] || await ensureDims(i);
+  if (arc.bitmap) {
+    const across = (rot % 180)
+      ? d.h * (c ? 1 - c.t - c.b : 1)
+      : d.w * (c ? 1 - c.l - c.r : 1);
+    // render the full page wide enough that the kept part lands at targetW
+    const bmp = await arc.bitmap(i, targetW * d.w / across);
+    return c ? cropCanvas(bmp, c) : bmp;
+  }
   const sx = c ? Math.round(d.w * c.l) : 0, sy = c ? Math.round(d.h * c.t) : 0;
   const sw = c ? Math.max(1, Math.round(d.w * (1 - c.l - c.r))) : d.w;
   const sh = c ? Math.max(1, Math.round(d.h * (1 - c.t - c.b))) : d.h;
@@ -320,14 +329,24 @@ export function drawRotated(bmp, rot) {
   return cv;
 }
 
+function decodeWCap(i, targetW, arc) {
+  if (!dims[i]) return targetW;
+  const rd = rotatedDims(i);
+  if (!arc.vector) {
+    const ms = Math.min(1, MAX_DECODE_SIDE / rd.w, MAX_DECODE_SIDE / rd.h);
+    return Math.min(targetW, rd.w * ms, MAX_DECODE_SIDE);
+  }
+  const nd = dims[i];
+  const ms = Math.min(arc.vectorMaxScale || 8, MAX_DECODE_SIDE / nd.w, MAX_DECODE_SIDE / nd.h);
+  return Math.min(targetW, rd.w * ms, MAX_DECODE_SIDE);
+}
+
 export function renderPage(i, targetW, useCache = true) {
   // capture rot up front: the inflight key and the drawn pixels must agree,
   // and a mid-decode rotation must not write a stale-rot canvas to the cache
   const rot = V.rot, arc = archive;
-  // raster pages top out at native res, so a request past that can never
-  // hit; compare and key against what a decode could actually produce
-  const want = arc && !arc.bitmap && dims[i]
-    ? Math.min(targetW, rotatedDims(i).w, MAX_DECODE_SIDE) : targetW;
+  // compare and key against what a decode could actually produce
+  const want = arc ? decodeWCap(i, targetW, arc) : targetW;
   const trim = cropOn();
   if (useCache) {
     const hit = cvCache.get(i);
@@ -336,14 +355,14 @@ export function renderPage(i, targetW, useCache = true) {
       return Promise.resolve(hit.cv);
     }
   }
-  const key = `${i}:${Math.round(want)}:${rot}:${trim ? 1 : 0}`;
+  const key = `${i}:${Math.round(want)}:${rot}:${trim ? 1 : 0}:${useCache ? 1 : 0}`;
   if (inflight.has(key)) return inflight.get(key);
   const p = (async () => {
     // cache writes must land on the book that asked for the decode
     const c = trim ? await ensureCrop(i) : null;
     const bmp = await decodeAt(i, want, false, rot, c && (c.l || c.t || c.r || c.b) ? c : null, arc);
     const cv = drawRotated(bmp, rot);
-    if (bmp.close) bmp.close();
+    if (bmp.close && bmp !== cv) bmp.close();
     if (useCache && arc === archive && V.rot === rot && cropOn() === trim)
       cachePut(i, { cv, bmpW: cv.width, trim });
     return cv;
@@ -360,8 +379,7 @@ export function renderPage(i, targetW, useCache = true) {
 // order. returns a list of canvases, cached as one entry per page
 export function slicePage(i, targetW) {
   const rot = V.rot, trim = cropOn();
-  const rd = rotatedDims(i);
-  const want = Math.min(targetW, rd.w, MAX_DECODE_SIDE);
+  const want = archive ? decodeWCap(i, targetW, archive) : targetW;
   const hit = cvCache.get(i);
   if (hit && hit.cvs && hit.rot === rot && hit.trim === trim &&
       hit.bmpW >= want * 0.9 && hit.bmpW <= want * 3) {
@@ -399,7 +417,7 @@ export function slicePage(i, targetW) {
       const bmp = await decodeSource(i, { crop: true, sx: bx, sy: by, sw: bw, sh: bh,
         rw: ow, rh: oh, fast: false }, arc);
       const cv = drawRotated(bmp, rot);
-      if (bmp.close) bmp.close();
+      if (bmp.close && bmp !== cv) bmp.close();
       cvs.push(cv);
       // a book switch mid-decode must not cache pixels under the new book
       if (arc !== archive) { cvs.forEach(x => x.width = 0); return cvs; }

@@ -194,19 +194,25 @@ export async function imageSize(blob) {
       } catch { }
       return 1;
     };
+    let sof = null;
     while (o + 9 < head.length) {
       if (head[o] !== 0xff) { o++; continue; }
+      while (o + 1 < head.length && head[o + 1] === 0xff) o++;
       const m = head[o + 1];
+      if (m === 0xda) break;
       if (m === 0xd8 || m === 0x01 || (m >= 0xd0 && m <= 0xd7)) { o += 2; continue; }
       const len = be16(o + 2);
       if (len < 2 || o + 2 + len > head.length) break;
-      if (m === 0xe1) exif = exifOrientation(o + 4);
-      if (m >= 0xc0 && m <= 0xcf && m !== 0xc4 && m !== 0xc8 && m !== 0xcc) {
-        let w = be16(o + 7), h = be16(o + 5);
-        if (exif >= 5 && exif <= 8) [w, h] = [h, w];
-        return { w, h, exif };
-      }
+      if (m === 0xe1 && len >= 8 && be32(o + 4) === 0x45786966 &&
+          !head[o + 8] && !head[o + 9]) exif = exifOrientation(o + 4);
+      if (m >= 0xc0 && m <= 0xcf && m !== 0xc4 && m !== 0xc8 && m !== 0xcc && len >= 7 && !sof)
+        sof = { w: be16(o + 7), h: be16(o + 5) };
       o += 2 + len;
+    }
+    if (sof) {
+      let { w, h } = sof;
+      if (exif >= 5 && exif <= 8) [w, h] = [h, w];
+      return { w, h, exif };
     }
   }
   return null;  // avif, tiff, oddballs: caller falls back to a full decode
@@ -245,7 +251,9 @@ class ZipWorker {
       const p = this.pending.get(m.id);
       if (p) {
         this.pending.delete(m.id);
-        p.rej(Object.assign(new Error(m.message), { workerUnsupported: !!m.unsupported }));
+        p.rej(Object.assign(new Error(m.message), {
+          workerUnsupported: !!m.unsupported, workerCapability: !!m.capability,
+        }));
       }
     }
   }
@@ -306,7 +314,7 @@ async function openZip(file) {
     if (!bitmapOk) throw Object.assign(new Error('Worker bitmap decode unsupported'), { workerUnsupported: true });
     try { return await zw.bitmap(i, o); }
     catch (e) {
-      if (e.workerUnsupported) bitmapOk = false;
+      if (e.workerCapability) bitmapOk = false;
       throw e;
     }
   };
@@ -408,6 +416,7 @@ export async function openArchive(file) {
 // ---------- pdf via pdf.js (lazy, range-reads the blob url) ----------
 
 let _pdfjs = null;
+const PDF_MAX_SCALE = 8;
 async function openPdf(file) {
   if (!_pdfjs) {
     const p = (async () => {
@@ -461,7 +470,7 @@ async function openPdf(file) {
     return pageCache.get(i);
   };
   return {
-    names, comicInfo,
+    names, comicInfo, vector: true, vectorMaxScale: PDF_MAX_SCALE,
     pageDims: async i => {
       if (!dimsCache.has(i)) {
         const p = await getPage(i);
@@ -473,8 +482,8 @@ async function openPdf(file) {
     bitmap: async (i, targetW) => {
       const p = await getPage(i);
       const v = p.getViewport({ scale: 1 });
-      const s = Math.max(0.05,
-        Math.min(8, targetW / v.width, MAX_DECODE_SIDE / v.width, MAX_DECODE_SIDE / v.height));
+      const s = Math.min(PDF_MAX_SCALE, targetW / v.width,
+        MAX_DECODE_SIDE / v.width, MAX_DECODE_SIDE / v.height);
       const vp = p.getViewport({ scale: s });
       const cv = document.createElement('canvas');
       cv.width = Math.round(vp.width); cv.height = Math.round(vp.height);

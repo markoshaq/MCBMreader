@@ -81,10 +81,16 @@ function buildFlow(done) {
   step();
 }
 
+function flowTargetW(i, cssW) {
+  const d = rotatedDims(i);
+  const srcCap = archive && archive.vector ? Infinity : d.w;
+  return Math.min(cssW * devicePixelRatio * 1.5, MAX_DECODE_SIDE, srcCap);
+}
+
 // tall pages decode as stacked slices in webtoon, one canvas otherwise
 function fillHolder(holder, i, onerr) {
   const d = rotatedDims(i);
-  const target = Math.min(holder.clientWidth * devicePixelRatio * 1.5, MAX_DECODE_SIDE, d.w);
+  const target = flowTargetW(i, holder.clientWidth);
   const job = S.webtoon === 'on' && d.h > MAX_DECODE_SIDE
     ? slicePage(i, target) : renderPage(i, target, true).then(cv => [cv]);
   job.then(cvs => {
@@ -194,7 +200,7 @@ function applyFlowWidths(done) {
 function redecodeVisible() {
   flowcol.querySelectorAll('.flowholder[data-done]').forEach(holder => {
     const i = +holder.dataset.i;
-    const want = Math.min(holder.clientWidth * devicePixelRatio * 1.5, MAX_DECODE_SIDE, rotatedDims(i).w);
+    const want = flowTargetW(i, holder.clientWidth);
     const rec = cvCache.get(i);
     const cv = holder.querySelector('canvas');
     const cur = rec ? rec.bmpW : (cv ? cv.width : 0);

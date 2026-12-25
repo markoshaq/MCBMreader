@@ -73,7 +73,7 @@ export class ZipCipher {
 }
 
 export async function zipEntries(file) {
-  const tailLen = Math.min(file.size, 65558);
+  const tailLen = Math.min(file.size, 65577);
   const tail = new Uint8Array(await file.slice(file.size - tailLen).arrayBuffer());
   const dv = new DataView(tail.buffer);
   let eocd = -1;
