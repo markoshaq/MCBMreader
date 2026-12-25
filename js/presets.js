@@ -4,119 +4,135 @@ import { fileKey, pages } from './book.js';
 import { ask } from './dialog.js';
 import { applyFlowCol, applyFlowSb, enterFlow, exitFlow, rebuildFlow } from './flow.js';
 import { resetPairs } from './layout.js';
-import { S, applyBg, applyContrast, applyDim, applyProg, applySat, copySettings, normalizeSettings, saveSettings } from './settings.js';
-import { V } from './state.js';
+import { settings, applyBg, applyContrast, applyDim, applyProg, applySat, copySettings, normalizeSettings, saveSettings } from './settings.js';
+import { viewState } from './state.js';
 import { applyCrop, syncFxLabels, syncPanel } from './ui.js';
-import { $, X_ICON, ls, toast } from './util.js';
+import { $, X_ICON, clampMenuTop, local, toast } from './util.js';
 import { show } from './view.js';
 
-// presets are named snapshots of S; slideshow is runtime state, not a look
+// presets are named snapshots of settings; slideshow is runtime state, not a look
 export function getPresets() {
   try {
-    const p = JSON.parse(ls.get('mreader.presets', '{}'));
-    return p && typeof p === 'object' && !Array.isArray(p) ? p : {};
+    const parsed = JSON.parse(local.get('mreader.presets', '{}'));
+    return parsed && typeof parsed === 'object' && !Array.isArray(parsed) ? parsed : {};
   } catch { return {}; }
 }
 function applyPreset(name) {
-  const snap = getPresets()[name];
-  if (!snap || typeof snap !== 'object' || Array.isArray(snap)) return;
-  const wasFlow = S.layout === 'flow', cropWas = S.crop;
-  copySettings(S, snap);
+  const snapshot = getPresets()[name];
+  if (!snapshot || typeof snapshot !== 'object' || Array.isArray(snapshot)) return;
+  const wasFlow = settings.layout === 'flow', cropWas = settings.crop;
+  copySettings(settings, snapshot);
   normalizeSettings();
-  S.preset = name;
+  settings.preset = name;
   resetPairs();
   saveSettings();
   applyBg(); applyDim(); applyContrast(); applySat(); applyFlowCol(); applyFlowSb(); applyProg();
   syncFxLabels();
   // a preset applied to an open book becomes that book's look, like picking each by hand
   if (fileKey)
-    for (const [k, v] of [['dir', S.dir], ['layout', S.layout], ['fit', S.fit], ['off', S.pairshift], ['crop', S.crop], ['wtn', S.webtoon]])
-      ls.set(`mreader.${k}.${fileKey}`, v);
+    for (const [suffix, value] of [['dir', settings.dir], ['layout', settings.layout], ['fit', settings.fit], ['off', settings.pairshift], ['crop', settings.crop], ['wtn', settings.webtoon]])
+      local.set(`mreader.${suffix}.${fileKey}`, value);
   syncPanel();
   syncPresetBtn();
   toast(`"${name}" preset applied`);
   if (!pages.length) return;
-  if (wasFlow && S.layout !== 'flow') { exitFlow(); V.zoom = 1; }
-  if (S.layout === 'flow' && !wasFlow) V.zoom = 1;
-  if (S.crop !== cropWas) return applyCrop();
-  if (S.layout === 'flow' && !wasFlow) { enterFlow(); return; }
-  if (S.layout === 'flow') rebuildFlow();
-  else show(V.idx);
+  if (wasFlow && settings.layout !== 'flow') { exitFlow(); viewState.zoom = 1; }
+  if (settings.layout === 'flow' && !wasFlow) viewState.zoom = 1;
+  if (settings.crop !== cropWas) return applyCrop();
+  if (settings.layout === 'flow' && !wasFlow) { enterFlow(); return; }
+  if (settings.layout === 'flow') rebuildFlow();
+  else show(viewState.idx);
 }
 async function savePreset() {
-  const name = await ask({ title: 'Preset name', hint: 'Saves every setting in this panel.', ok: 'Save' });
+  const name = await ask({ title: 'Preset name', hint: 'Saves every setting in this panel', ok: 'Save' });
   if (!name || !name.trim()) return;
-  const p = getPresets();
-  const { slideshow, preset, ...snap } = S;
-  p[name.trim()] = snap;
-  ls.set('mreader.presets', JSON.stringify(p));
+  const presets = getPresets();
+  const { slideshow, preset, ...snapshot } = settings;
+  presets[name.trim()] = snapshot;
+  local.set('mreader.presets', JSON.stringify(presets));
   toast('Preset saved');
 }
 
 export function syncPresetBtn() {
-  $('btnPreset').querySelector('.lbl').textContent = S.preset || 'Preset';
+  $('btnPreset').querySelector('.lbl').textContent = settings.preset || 'Preset';
 }
 
 // top-bar dropdown for quick preset swaps
-export const pmenu = $('presetmenu'), btnPreset = $('btnPreset');
+export const presetMenuEl = $('presetmenu'), btnPreset = $('btnPreset');
 export function presetMenu(open) {
-  if (open === undefined) open = !pmenu.classList.contains('on');
-  if (!open && pmenu.contains(document.activeElement)) btnPreset.focus();
+  if (open === undefined) open = !presetMenuEl.classList.contains('on');
+  if (!open && presetMenuEl.contains(document.activeElement)) btnPreset.focus();
   if (open) {
     buildPresetMenu();
-    const r = btnPreset.getBoundingClientRect();
-    pmenu.style.top = r.bottom + 6 + 'px';
-    pmenu.style.right = (innerWidth - r.right) + 'px';
+    // the hud is display:none on the welcome screen, so its Preset button
+    // has no rect; the welcome settings gear is the nearest top-right anchor
+    let rect = btnPreset.getBoundingClientRect();
+    if (!rect.height) {
+      const fallback = $('btnWelSet');
+      const fallbackRect = fallback ? fallback.getBoundingClientRect() : null;
+      rect = fallbackRect && fallbackRect.height ? fallbackRect : { bottom: 6, right: innerWidth - 12 };
+    }
+    presetMenuEl.style.top = rect.bottom + 6 + 'px';
+    presetMenuEl.style.right = (innerWidth - rect.right) + 'px';
+    clampMenuTop(presetMenuEl, rect.bottom + 6);
   }
-  pmenu.classList.toggle('on', open);
+  presetMenuEl.classList.toggle('on', open);
   btnPreset.classList.toggle('on', open);
   btnPreset.setAttribute('aria-expanded', String(open));
-  if (open) pmenu.querySelector('button')?.focus();
+  if (open) presetMenuEl.querySelector('button')?.focus();
 }
 actions.presetMenu = presetMenu;
 function buildPresetMenu() {
-  pmenu.replaceChildren();
+  presetMenuEl.replaceChildren();
   const names = Object.keys(getPresets());
   if (!names.length) {
-    const h = document.createElement('div');
-    h.className = 'mhint';
-    h.textContent = 'No presets saved.';
-    pmenu.appendChild(h);
+    const hint = document.createElement('div');
+    hint.className = 'mhint';
+    hint.textContent = 'No presets saved';
+    presetMenuEl.appendChild(hint);
   }
-  for (const n of names) {
-    const row = document.createElement('div');
-    row.className = 'mrow';
-    const b = document.createElement('button');
-    b.setAttribute('role', 'menuitem');
-    b.textContent = n;
-    b.classList.toggle('on', n === S.preset);
-    b.onclick = () => { presetMenu(false); applyPreset(n); };
-    const x = document.createElement('button');
-    x.className = 'mx';
-    x.title = `Delete preset ${n}`;
-    x.setAttribute('aria-label', `Delete preset ${n}`);
-    x.innerHTML = X_ICON;
-    x.onclick = () => {
-      const p = getPresets();
-      delete p[n];
-      ls.set('mreader.presets', JSON.stringify(p));
-      if (S.preset === n) { S.preset = ''; saveSettings(); syncPresetBtn(); }
+  for (const name of names) {
+    const rowEl = document.createElement('div');
+    rowEl.className = 'mrow';
+    const btn = document.createElement('button');
+    btn.setAttribute('role', 'menuitem');
+    btn.textContent = name;
+    btn.classList.toggle('on', name === settings.preset);
+    btn.onclick = () => { presetMenu(false); applyPreset(name); };
+    const deleteBtn = document.createElement('button');
+    deleteBtn.className = 'mx';
+    deleteBtn.setAttribute('role', 'menuitem');
+    deleteBtn.title = `Delete preset ${name}`;
+    deleteBtn.setAttribute('aria-label', `Delete preset ${name}`);
+    deleteBtn.innerHTML = X_ICON;
+    deleteBtn.onclick = () => {
+      const presets = getPresets();
+      delete presets[name];
+      local.set('mreader.presets', JSON.stringify(presets));
+      if (settings.preset === name) { settings.preset = ''; saveSettings(); syncPresetBtn(); }
+      // rebuild drops the focused button; keep the caret on the same row's
+      // delete affordance, or whatever is left of the list
+      const presetRows = [...presetMenuEl.querySelectorAll('.mrow')];
+      const idx = presetRows.findIndex(rowEl => rowEl.contains(deleteBtn));
       buildPresetMenu();
+      const deleteBtns = presetMenuEl.querySelectorAll('.mrow .mx');
+      (deleteBtns[Math.min(Math.max(idx, 0), deleteBtns.length - 1)] ||
+        presetMenuEl.querySelector('button'))?.focus();
     };
-    row.append(b, x);
-    pmenu.appendChild(row);
+    rowEl.append(btn, deleteBtn);
+    presetMenuEl.appendChild(rowEl);
   }
-  const div = document.createElement('div');
-  div.className = 'mdiv';
-  const s = document.createElement('button');
-  s.setAttribute('role', 'menuitem');
-  s.textContent = 'Save current settings';
-  s.onclick = () => { presetMenu(false); savePreset(); };
-  pmenu.append(div, s);
+  const divider = document.createElement('div');
+  divider.className = 'mdiv';
+  const save = document.createElement('button');
+  save.setAttribute('role', 'menuitem');
+  save.textContent = 'Save current settings';
+  save.onclick = () => { presetMenu(false); savePreset(); };
+  presetMenuEl.append(divider, save);
 }
 btnPreset.onclick = () => presetMenu();
-window.addEventListener('pointerdown', e => {
-  if (pmenu.classList.contains('on') && e.target instanceof Node &&
-    !pmenu.contains(e.target) && !btnPreset.contains(e.target))
+window.addEventListener('pointerdown', event => {
+  if (presetMenuEl.classList.contains('on') && event.target instanceof Node &&
+    !presetMenuEl.contains(event.target) && !btnPreset.contains(event.target))
     presetMenu(false);
 }, { passive: true });

@@ -1,22 +1,22 @@
 // zipworker.js - module worker: owns the zip file so inflate and decrypt
 // never touch the main thread. Protocol:
-//   main -> {type:'open', file}            worker -> {type:'password'} or
-//           {type:'password', pw}          {type:'ready', names, infoText}
-//   main -> {type:'head', id, i, n}        worker -> {type:'data', id, buf}
-//   main -> {type:'blob', id, i}           worker -> {type:'data', id, buf}
-//   main -> {type:'bitmap', id, i, ...}    worker -> {type:'bitmap', id, bitmap}
-//   any error                              worker -> {type:'error', id, message}
+//   main -> {type:'open', file}                 worker -> {type:'password'} or
+//           {type:'password', password}         {type:'ready', names, infoText}
+//   main -> {type:'head', requestId, index, limit}   worker -> {type:'data', requestId, buffer}
+//   main -> {type:'blob', requestId, index}     worker -> {type:'data', requestId, buffer}
+//   main -> {type:'bitmap', requestId, index, ...}  worker -> {type:'bitmap', requestId, bitmap}
+//   any error                                   worker -> {type:'error', requestId, message}
 import { zipEntries, ZipArchive, ZipCipher, AesCipher, IMG_EXTS, extOf, isJunk, isUnsafe } from './zipcore.js';
 
-let z = null, imgs = [], infoText = null, file = null;
+let zip = null, images = [], infoText = null, file = null;
 // head requests serialize (they are background indexing); blob requests
 // are page turns and run immediately, ahead of any queued heads
 const headQ = [];
 let headBusy = false;
 
 function runHead(job) {
-  return new Promise((res, rej) => {
-    headQ.push({ job, res, rej });
+  return new Promise((resolve, reject) => {
+    headQ.push({ job, resolve, reject });
     pumpHeads();
   });
 }
@@ -24,116 +24,116 @@ async function pumpHeads() {
   if (headBusy) return;
   headBusy = true;
   while (headQ.length) {
-    const { job, res, rej } = headQ.shift();
-    try { res(await job()); } catch (e) { rej(e); }
+    const { job, resolve, reject } = headQ.shift();
+    try { resolve(await job()); } catch (error) { reject(error); }
   }
   headBusy = false;
 }
 
-async function open(f, pw) {
-  file = f;
+async function open(srcFile, password) {
+  file = srcFile;
   const entries = await zipEntries(file);
-  const images = entries.filter(e =>
-    !isJunk(e.name) && !isUnsafe(e.name) && IMG_EXTS.has(extOf(e.name)));
-  if (!images.length) throw new Error('No images found in archive');
-  const bad = images.find(e => e.method !== 0 && e.method !== 8);
-  if (bad) throw new Error(`Unsupported compression method ${bad.method}`);
-  const enc = images.find(e => e.flags & 1);
-  if (enc) {
-    if (pw == null) return 'password';
-    const pwBytes = new TextEncoder().encode(pw);
+  const imageEntries = entries.filter(entry =>
+    !isJunk(entry.name) && !isUnsafe(entry.name) && IMG_EXTS.has(extOf(entry.name)));
+  if (!imageEntries.length) throw new Error('No images found in archive');
+  const badEntry = imageEntries.find(entry => entry.method !== 0 && entry.method !== 8);
+  if (badEntry) throw new Error(`Unsupported compression method ${badEntry.method}`);
+  const encrypted = imageEntries.find(entry => entry.flags & 1);
+  if (encrypted) {
+    if (password == null) return 'password';
+    const passwordBytes = new TextEncoder().encode(password);
     // verify each encryption scheme present so a wrong password fails once
     // here instead of per page: ZipCrypto has a check byte, AES a verifier
-    const probe = new ZipArchive(file, images);
-    const aesCipher = new AesCipher(pwBytes), zipCipher = new ZipCipher(pwBytes);
-    const { e, raw } = await probe.dataRange(images.indexOf(enc));
-    if (e.aes) {
-      const head = new Uint8Array(await raw.slice(0, 18).arrayBuffer());
-      if (!(await aesCipher.verify(head, e.aes))) throw new Error('Wrong password');
+    const probeZip = new ZipArchive(file, imageEntries);
+    const aesCipher = new AesCipher(passwordBytes), zipCipher = new ZipCipher(passwordBytes);
+    const { entry: encEntry, rawBlob } = await probeZip.dataRange(imageEntries.indexOf(encrypted));
+    if (encEntry.aesStrength) {
+      const aesHead = new Uint8Array(await rawBlob.slice(0, 18).arrayBuffer());
+      if (!(await aesCipher.verify(aesHead, encEntry.aesStrength))) throw new Error('Wrong password');
     } else {
-      const head12 = new Uint8Array(await raw.slice(0, 12).arrayBuffer());
-      const { check } = zipCipher.decrypt(head12);
-      const want = (e.flags & 8) ? (e.mtime >>> 8) & 0xff : (e.crc >>> 24) & 0xff;
-      if (check !== want) throw new Error('Wrong password');
+      const zipHead = new Uint8Array(await rawBlob.slice(0, 12).arrayBuffer());
+      const { check } = zipCipher.decrypt(zipHead);
+      const expected = (encEntry.flags & 8) ? (encEntry.mtime >>> 8) & 0xff : (encEntry.crc >>> 24) & 0xff;
+      if (check !== expected) throw new Error('Wrong password');
     }
-    z = new ZipArchive(file, images, zipCipher, aesCipher);
+    zip = new ZipArchive(file, imageEntries, zipCipher, aesCipher);
   } else {
-    z = new ZipArchive(file, images);
+    zip = new ZipArchive(file, imageEntries);
   }
-  imgs = images;
-  const infoE = entries.find(e => /(^|\/)comicinfo\.xml$/i.test(e.name));
-  if (infoE) {
-    const zi = new ZipArchive(file, [infoE], z.cipher);
-    infoText = await zi.blob(0).then(b => b.text()).catch(() => null);
+  images = imageEntries;
+  const infoEntry = entries.find(entry => /(^|\/)comicinfo\.xml$/i.test(entry.name));
+  if (infoEntry) {
+    const infoZip = new ZipArchive(file, [infoEntry], zip.cipher, zip.aesCipher);
+    infoText = await infoZip.blob(0).then(blob => blob.text()).catch(() => null);
   }
   return 'ready';
 }
 
-self.onmessage = async ({ data: m }) => {
-  const reply = (o, tr) => self.postMessage(o, tr || []);
+self.onmessage = async ({ data: message }) => {
+  const reply = (payload, transfer) => self.postMessage(payload, transfer || []);
   try {
-    if (m.type === 'open') {
-      const r = await open(m.file, m.pw);
-      if (r === 'password') reply({ type: 'password' });
-      else reply({ type: 'ready', names: imgs.map(e => e.name), infoText });
-    } else if (m.type === 'password') {
-      const r = await open(file, m.pw);
-      if (r === 'password') reply({ type: 'password' });
-      else reply({ type: 'ready', names: imgs.map(e => e.name), infoText });
-    } else if (m.type === 'head') {
+    if (message.type === 'open') {
+      const opened = await open(message.file, message.password);
+      if (opened === 'password') reply({ type: 'password' });
+      else reply({ type: 'ready', names: images.map(entry => entry.name), infoText });
+    } else if (message.type === 'password') {
+      const opened = await open(file, message.password);
+      if (opened === 'password') reply({ type: 'password' });
+      else reply({ type: 'ready', names: images.map(entry => entry.name), infoText });
+    } else if (message.type === 'head') {
       runHead(async () => {
-        const blob = await z.head(m.i, m.n);
-        return await blob.slice(0, m.n).arrayBuffer();
-      }).then(buf => reply({ type: 'data', id: m.id, buf }, [buf]))
-        .catch(e => reply({ type: 'error', id: m.id, message: e.message }));
-    } else if (m.type === 'blob') {
-      const blob = await z.blob(m.i);
-      reply({ type: 'data', id: m.id, blob });
-    } else if (m.type === 'bitmap') {
+        const blob = await zip.head(message.index, message.limit);
+        return await blob.slice(0, message.limit).arrayBuffer();
+      }).then(buffer => reply({ type: 'data', requestId: message.requestId, buffer }, [buffer]))
+        .catch(error => reply({ type: 'error', requestId: message.requestId, message: error.message }));
+    } else if (message.type === 'blob') {
+      const blob = await zip.blob(message.index);
+      reply({ type: 'data', requestId: message.requestId, blob });
+    } else if (message.type === 'bitmap') {
       if (typeof createImageBitmap !== 'function') {
-        reply({ type: 'error', id: m.id, message: 'Worker bitmap decode unsupported',
+        reply({ type: 'error', requestId: message.requestId, message: 'Worker bitmap decode unsupported',
           unsupported: true, capability: true });
         return;
       }
       let blob;
-      try { blob = await z.blob(m.i); }
-      catch (e) { reply({ type: 'error', id: m.id, message: e.message }); return; }
-      const opts = { resizeWidth: m.rw, resizeHeight: m.rh, resizeQuality: m.fast ? 'low' : 'high' };
+      try { blob = await zip.blob(message.index); }
+      catch (error) { reply({ type: 'error', requestId: message.requestId, message: error.message }); return; }
+      const options = { resizeWidth: message.renderWidth, resizeHeight: message.renderHeight, resizeQuality: message.lowQuality ? 'low' : 'high' };
       try {
-        let bmp;
+        let bitmap;
         try {
-          bmp = m.crop ? await createImageBitmap(blob, m.sx, m.sy, m.sw, m.sh, opts)
-            : await createImageBitmap(blob, opts);
+          bitmap = message.hasCrop ? await createImageBitmap(blob, message.srcX, message.srcY, message.srcWidth, message.srcHeight, options)
+            : await createImageBitmap(blob, options);
         } catch {
-          bmp = m.crop ? await createImageBitmap(blob, m.sx, m.sy, m.sw, m.sh)
+          bitmap = message.hasCrop ? await createImageBitmap(blob, message.srcX, message.srcY, message.srcWidth, message.srcHeight)
             : await createImageBitmap(blob);
         }
-        if (bmp.width !== m.rw || bmp.height !== m.rh) {
+        if (bitmap.width !== message.renderWidth || bitmap.height !== message.renderHeight) {
           if (typeof OffscreenCanvas !== 'function') {
-            bmp.close();
+            bitmap.close();
             throw new Error('Worker bitmap resize unsupported');
           }
-          const cv = new OffscreenCanvas(m.rw, m.rh);
-          const ctx = cv.getContext('2d');
+          const canvas = new OffscreenCanvas(message.renderWidth, message.renderHeight);
+          const ctx = canvas.getContext('2d');
           ctx.imageSmoothingEnabled = true;
-          ctx.imageSmoothingQuality = m.fast ? 'low' : 'high';
-          let sx = 0, sy = 0, sw = bmp.width, sh = bmp.height;
-          if (m.crop) {
-            const cropped = bmp.width === m.sw && bmp.height === m.sh;
-            if (!cropped) { sx = m.sx; sy = m.sy; }
-            sw = m.sw; sh = m.sh;
+          ctx.imageSmoothingQuality = message.lowQuality ? 'low' : 'high';
+          let srcX = 0, srcY = 0, srcWidth = bitmap.width, srcHeight = bitmap.height;
+          if (message.hasCrop) {
+            const alreadyCropped = bitmap.width === message.srcWidth && bitmap.height === message.srcHeight;
+            if (!alreadyCropped) { srcX = message.srcX; srcY = message.srcY; }
+            srcWidth = message.srcWidth; srcHeight = message.srcHeight;
           }
-          ctx.drawImage(bmp, sx, sy, sw, sh, 0, 0, cv.width, cv.height);
-          bmp.close();
-          bmp = cv.transferToImageBitmap();
+          ctx.drawImage(bitmap, srcX, srcY, srcWidth, srcHeight, 0, 0, canvas.width, canvas.height);
+          bitmap.close();
+          bitmap = canvas.transferToImageBitmap();
         }
-        reply({ type: 'bitmap', id: m.id, bitmap: bmp }, [bmp]);
-      } catch (e) {
-        reply({ type: 'error', id: m.id, message: e.message, unsupported: true,
-          capability: /^Worker bitmap/.test(e.message || '') });
+        reply({ type: 'bitmap', requestId: message.requestId, bitmap: bitmap }, [bitmap]);
+      } catch (error) {
+        reply({ type: 'error', requestId: message.requestId, message: error.message, unsupported: true,
+          capability: /^Worker bitmap/.test(error.message || '') });
       }
     }
-  } catch (e) {
-    reply({ type: 'error', id: m.id, message: e.message });
+  } catch (error) {
+    reply({ type: 'error', requestId: message.requestId, message: error.message });
   }
 };

@@ -151,6 +151,12 @@ def test_keyboard_routes_overlays_menus_and_ranges(t):
     t.wait_until_gone('#openmenu.on')
     assert t.state()['idx'] == 0
 
+    t.page.click('#btnOpenMenu')
+    t.page.wait_for_selector('#openmenu.on')
+    t.page.keyboard.press('Tab')
+    t.wait_until_gone('#openmenu.on')
+    assert t.page.evaluate("() => document.activeElement && document.activeElement.id") == 'btnOpenMenu'
+
     t.page.keyboard.press('s')
     t.page.wait_for_selector('#panel.on')
     t.page.evaluate("() => document.getElementById('dimslider').focus()")
@@ -207,7 +213,7 @@ def clear_idb_file_cache(t):
             const ks = await m.idb.keys();
             for (const k of ks)
                 if (typeof k === 'string' && (k.startsWith('file:') || k.startsWith('fm:')))
-                    await m.idb.del(k);
+                    await m.idb.remove(k);
         }"""
     )
 
@@ -328,7 +334,7 @@ def test_forget_recent_drops_cached_blob(t):
     t.page.evaluate(
         """async () => {
             const r = await import('/js/recents.js');
-            const recs = await r.bookRecs();
+            const recs = await r.bookRecords();
             for (const it of recs) await r.forgetRecent(it);
         }"""
     )
@@ -408,7 +414,7 @@ def aspect_rows(t):
             const l = await import('/js/layout.js');
             return [0, 1, 3, 4].map(i => {
                 const rd = d.rotatedDims(i), bd = l.bookDims(i);
-                return { i, src: rd.w / rd.h, out: bd.w / bd.h, cell: l.bookCW / l.bookH };
+                return { i, src: rd.w / rd.h, out: bd.w / bd.h, cell: l.bookCellWidth / l.bookHeight };
             });
         }"""
     )
@@ -453,13 +459,13 @@ def test_trim_margins_changes_dimensions_and_paints(t):
     t.wait_painted(timeout=20000)
     pixels = t.page.evaluate(
         """() => {
-            const cv = document.querySelector('#stage canvas.page');
+            const canvas = document.querySelector('#stage canvas.page');
             const scratch = document.createElement('canvas');
-            scratch.width = cv.width; scratch.height = cv.height;
+            scratch.width = canvas.width; scratch.height = canvas.height;
             const g = scratch.getContext('2d');
-            g.drawImage(cv, 0, 0);
-            const px = g.getImageData(Math.min(10, cv.width - 1), cv.height >> 1, 1, 1).data;
-            return { ratio: cv.width / cv.height, px: [...px] };
+            g.drawImage(canvas, 0, 0);
+            const px = g.getImageData(Math.min(10, canvas.width - 1), canvas.height >> 1, 1, 1).data;
+            return { ratio: canvas.width / canvas.height, px: [...px] };
         }"""
     )
     assert .55 < pixels['ratio'] < .75, pixels
@@ -474,10 +480,10 @@ def test_canvas_cache_stays_under_byte_cap(t):
             await d.ensureAllDims();
             for (const i of [0, 1, 2, 3, 4, 5]) await d.renderPage(i, 3000);
             let bytes = 0;
-            for (const rec of d.cvCache.values())
-                for (const cv of rec.cvs || [rec.cv]) bytes += cv.width * cv.height * 4;
+            for (const rec of d.canvasCache.values())
+                for (const canvas of rec.canvasList || [rec.canvas]) bytes += canvas.width * canvas.height * 4;
             const scale = ((navigator.deviceMemory || 4) < 4 ? .5 : 1);
-            return { entries: d.cvCache.size, bytes, cap: 80 * 1024 * 1024 * scale };
+            return { entries: d.canvasCache.size, bytes, cap: 80 * 1024 * 1024 * scale };
         }"""
     )
     assert stats['bytes'] <= stats['cap'], stats
@@ -491,7 +497,7 @@ def test_loupe_decodes_source_at_higher_resolution(t):
         timeout=20000,
     )
     first = t.page.evaluate(
-        "async () => (await import('/js/decode.js')).cvCache.get(0).bmpW"
+        "async () => (await import('/js/decode.js')).canvasCache.get(0).bitmapWidth"
     )
     t.page.mouse.move(640, 425)
     t.page.keyboard.press('l')
@@ -534,7 +540,7 @@ def test_queue_sorts_full_paths(t):
             for (let i = 0; i < s.length; i++) bytes[i] = s.charCodeAt(i);
             const mk = (name, path) => {
                 const file = new File([bytes], name, { type: 'application/octet-stream' });
-                return { h: { name, loose: true, getFile: async () => file }, path };
+                return { handle: { name, loose: true, getFile: async () => file }, path };
             };
             const files = await import('/js/files.js');
             files.openQueue([
@@ -668,6 +674,73 @@ def test_preset_exit_flow_resets_zoom(t):
     )
     t.page.wait_for_function("() => window.__reader.S.layout === 'single'")
     assert t.page.evaluate('() => window.__reader.V.zoom') == 1
+
+
+def test_preset_menu_stays_in_viewport(t):
+    t.open_fixture('A_mixed.cbz', 12)
+    t.page.evaluate(
+        """() => {
+            const p = {};
+            for (let i = 0; i < 30; i++) p['Preset ' + i + ' with a long name'] = { fit: 'contain' };
+            localStorage.setItem('mreader.presets', JSON.stringify(p));
+        }"""
+    )
+    t.page.click('#btnPreset')
+    t.page.wait_for_selector('#presetmenu.on')
+    box = t.page.evaluate(
+        """() => {
+            const r = document.getElementById('presetmenu').getBoundingClientRect();
+            const m = document.getElementById('presetmenu');
+            return { top: r.top, bottom: r.bottom, vh: innerHeight,
+                     scrollable: m.scrollHeight > m.clientHeight };
+        }"""
+    )
+    assert box['top'] >= 0 and box['bottom'] <= box['vh'] + 1, box
+    assert box['scrollable'], box
+
+
+def test_preset_menu_opens_on_welcome(t):
+    t.goto('/')
+    t.page.keyboard.press('p')
+    t.page.wait_for_selector('#presetmenu.on')
+    box = t.page.evaluate(
+        """() => {
+            const r = document.getElementById('presetmenu').getBoundingClientRect();
+            return { left: r.left, right: r.right, top: r.top, bottom: r.bottom,
+                     vw: innerWidth, vh: innerHeight };
+        }"""
+    )
+    assert box['left'] >= 0 and box['right'] <= box['vw'] + 1, box
+    assert box['top'] >= 0 and box['bottom'] <= box['vh'] + 1, box
+    t.page.keyboard.press('Escape')
+    t.wait_until_gone('#presetmenu.on')
+
+
+def test_preset_delete_keeps_focus_in_menu(t):
+    t.goto('/')
+    t.page.evaluate(
+        """() => localStorage.setItem('mreader.presets', JSON.stringify({
+            alpha: { fit: 'contain' }, beta: { fit: 'width' }, gamma: { fit: 'height' }
+        }))"""
+    )
+    t.page.keyboard.press('p')
+    t.page.wait_for_selector('#presetmenu.on')
+    t.page.evaluate(
+        """() => {
+            const x = document.querySelectorAll('#presetmenu .mrow .mx')[1];
+            x.focus(); x.click();
+        }"""
+    )
+    t.page.wait_for_function(
+        "() => !JSON.parse(localStorage.getItem('mreader.presets')).beta")
+    state = t.page.evaluate(
+        """() => ({
+            on: document.getElementById('presetmenu').classList.contains('on'),
+            cls: document.activeElement && document.activeElement.className,
+        })"""
+    )
+    assert state['on'], state
+    assert 'mx' in state['cls'], state
 
 
 def test_reset_rebuilds_offline_shell_cache(t):
@@ -847,6 +920,92 @@ def test_homebg_color_input_follows_theme(t):
     assert t.page.eval_on_selector('#homebgcol', 'el => el.value') == '#000000'
 
 
+WEL_H1 = "() => getComputedStyle(document.querySelector('#welcome h1')).color"
+WEL_BRIGHT = "() => document.documentElement.classList.contains('welbright')"
+
+
+def test_welcome_palette_follows_backdrop(t):
+    t.goto('/')
+    # dark chrome on the default dark backdrop: light text, no welbright
+    assert not t.page.evaluate(WEL_BRIGHT)
+    assert t.page.evaluate(WEL_H1) == 'rgb(216, 216, 216)'
+
+    # a light custom backdrop flips the welcome palette even in dark chrome
+    t.page.evaluate(
+        """() => localStorage.setItem('mreader.homebg', JSON.stringify({ c: '#f0e6d2' }))"""
+    )
+    t.page.reload(wait_until='domcontentloaded')
+    t.page.wait_for_function("() => !!window.__reader")
+    assert t.page.evaluate(WEL_BRIGHT)
+    assert t.page.evaluate(WEL_H1) == 'rgb(34, 34, 34)'
+
+    # light chrome on its default light backdrop is bright as well
+    t.page.evaluate(
+        """() => {
+            localStorage.setItem('mreader.theme', 'light');
+            localStorage.removeItem('mreader.homebg');
+        }"""
+    )
+    t.page.reload(wait_until='domcontentloaded')
+    t.page.wait_for_function("() => !!window.__reader")
+    assert t.page.evaluate(WEL_BRIGHT)
+    assert t.page.evaluate(WEL_H1) == 'rgb(34, 34, 34)'
+
+    # and a dark custom backdrop in light chrome goes back to light text
+    t.page.evaluate(
+        """() => localStorage.setItem('mreader.homebg', JSON.stringify({ c: '#1a1a2e' }))"""
+    )
+    t.page.reload(wait_until='domcontentloaded')
+    t.page.wait_for_function("() => !!window.__reader")
+    assert not t.page.evaluate(WEL_BRIGHT)
+    assert t.page.evaluate(WEL_H1) == 'rgb(216, 216, 216)'
+
+
+def test_grid_palette_follows_reading_bg(t):
+    t.open_fixture('A_mixed.cbz', 12)
+    cell_color = "() => { const c = document.querySelector('#grid .gcell'); return c ? getComputedStyle(c).color : ''; }"
+
+    # dark chrome on a white reading bg: grid labels go dark
+    t.click_seg('bg', 'white')
+    t.page.keyboard.press('Escape')
+    t.wait_until_gone('#panel.on')
+    t.page.keyboard.press('t')
+    t.page.wait_for_selector('#grid.on .gcell')
+    assert t.page.evaluate(cell_color) == 'rgb(34, 34, 34)'
+    t.page.keyboard.press('Escape')
+    t.wait_until_gone('#grid.on')
+
+    # light chrome on a black reading bg: grid labels go light
+    t.page.keyboard.press('s')
+    t.page.wait_for_selector('#panel.on')
+    t.page.click('#panel [data-set="theme"] button[data-v="light"]')
+    t.page.wait_for_function("() => document.documentElement.dataset.theme === 'light'")
+    t.click_seg('bg', 'black')
+    t.page.keyboard.press('Escape')
+    t.wait_until_gone('#panel.on')
+    t.page.keyboard.press('t')
+    t.page.wait_for_selector('#grid.on .gcell')
+    assert t.page.evaluate(cell_color) == 'rgb(216, 216, 216)'
+    t.page.keyboard.press('Escape')
+    t.wait_until_gone('#grid.on')
+
+
+def test_progfill_keeps_accent_on_dark_reading_bg(t):
+    t.open_fixture('A_mixed.cbz', 12)
+    # the bar paints on the reading backdrop, not a panel, so light chrome
+    # must not swap it for the panel-darkened --acctext
+    t.page.keyboard.press('s')
+    t.page.wait_for_selector('#panel.on')
+    t.page.click('#panel [data-set="theme"] button[data-v="light"]')
+    t.page.wait_for_function("() => document.documentElement.dataset.theme === 'light'")
+    t.page.keyboard.press('Escape')
+    t.wait_until_gone('#panel.on')
+    fill = t.page.evaluate(
+        "() => getComputedStyle(document.getElementById('progfill')).backgroundColor"
+    )
+    assert fill == 'rgb(220, 38, 38)', fill
+
+
 def test_pinned_recent_sorts_first_and_survives_prune(t):
     t.goto('/')
     t.open_fixture_raw('C_odd.cbz', 11)
@@ -878,7 +1037,7 @@ def test_pinned_recent_sorts_first_and_survives_prune(t):
     pinned = t.page.evaluate(
         """async () => {
             const m = await import('/js/recents.js');
-            return (await m.bookRecs()).filter(r => r.pinned).length;
+            return (await m.bookRecords()).filter(r => r.pinned).length;
         }"""
     )
     assert pinned == 1, pinned
@@ -920,7 +1079,7 @@ def test_prune_keeps_pinned_beyond_cap(t):
     survivors = t.page.evaluate(
         """async () => {
             const m = await import('/js/recents.js');
-            return (await m.bookRecs()).map(r => r.fk);
+            return (await m.bookRecords()).map(r => r.fk);
         }"""
     )
     assert 'fkpinned' in survivors, survivors[-3:]
@@ -928,3 +1087,59 @@ def test_prune_keeps_pinned_beyond_cap(t):
     assert 'fk50' not in survivors, 'second oldest unpinned should be pruned'
     assert 'fk0' in survivors
     assert len(survivors) == 51, len(survivors)
+
+
+def test_loupe_ends_when_second_finger_lands(t):
+    t.open_fixture('A_mixed.cbz', 12)
+    t.page.wait_for_function(
+        "() => { const c = document.querySelector('#stage canvas.page'); return !!c && c.width > 300; }",
+        timeout=20000,
+    )
+    t.page.evaluate(
+        """async () => {
+            const vp = document.getElementById('viewport');
+            const pe = (type, id, x, y) => vp.dispatchEvent(new PointerEvent(type, {
+                pointerId: id, pointerType: 'touch', clientX: x, clientY: y,
+                bubbles: true, cancelable: true }));
+            pe('pointerdown', 1, 400, 400);
+            await new Promise(r => setTimeout(r, 700));
+            pe('pointerdown', 2, 500, 400);
+            await new Promise(r => setTimeout(r, 80));
+            pe('pointerup', 1, 400, 400);
+            await new Promise(r => setTimeout(r, 40));
+            pe('pointerup', 2, 500, 400);
+            await new Promise(r => setTimeout(r, 250));
+            window.__loupeStuck = document.getElementById('loupe').classList.contains('on');
+        }"""
+    )
+    stuck = t.page.evaluate("() => window.__loupeStuck")
+    assert not stuck, 'loupe stayed on after a pinch interrupted the hold'
+
+
+def test_held_key_does_not_repeat_toggle(t):
+    t.open_fixture('A_mixed.cbz', 12)
+    t.page.keyboard.press('b')
+    t.page.wait_for_function(
+        "() => document.getElementById('btnBmk').getAttribute('aria-pressed') === 'true'"
+    )
+    # a held key repeats keydown; toggles must not machine-gun. an odd
+    # count matters: without the guard the state lands back on 'true'
+    t.page.evaluate(
+        """async () => {
+            for (let i = 0; i < 5; i++)
+                window.dispatchEvent(new KeyboardEvent('keydown', { key: 'b', repeat: true, bubbles: true }));
+            await new Promise(r => setTimeout(r, 80));
+            window.__bmkHeld = document.getElementById('btnBmk').getAttribute('aria-pressed');
+        }"""
+    )
+    assert t.page.evaluate("() => window.__bmkHeld") == 'true'
+    # zoom steps are the exception: autorepeat should keep working
+    t.page.evaluate(
+        """async () => {
+            for (let i = 0; i < 8; i++)
+                window.dispatchEvent(new KeyboardEvent('keydown', { key: '+', repeat: true, bubbles: true }));
+            await new Promise(r => setTimeout(r, 80));
+            window.__zoomHeld = window.__reader.V.zoom;
+        }"""
+    )
+    assert t.page.evaluate("() => window.__zoomHeld") > 2

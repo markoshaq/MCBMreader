@@ -6,8 +6,8 @@ import { applyFlowCol, applyFlowSb } from './flow.js';
 import { applyHomeBg, loadHomeImg } from './homebg.js';
 import { getPresets, syncPresetBtn } from './presets.js';
 import { pruneRecents, renderRecents, reopenLast } from './recents.js';
-import { S, applyBg, applyContrast, applyDim, applyProg, applySat, saveSettings } from './settings.js';
-import { V, openSeq } from './state.js';
+import { settings, applyBg, applyContrast, applyDim, applyProg, applySat, saveSettings } from './settings.js';
+import { viewState, openSequence } from './state.js';
 import { rotateBy, setFit, setLayout, syncFxLabels, syncPanel, wake } from './ui.js';
 import { fileContentHash, slider, toast } from './util.js';
 import { gotoPage, next, prev, show, toggleBookmark } from './view.js';
@@ -30,12 +30,12 @@ loadHomeImg();
 syncPanel();
 syncFxLabels();
 slider.disabled = true;
-const qs = new URLSearchParams(location.search);
-const srcParam = qs.get('src'), sharedParam = qs.has('shared');
+const searchParams = new URLSearchParams(location.search);
+const srcParam = searchParams.get('src'), sharedParam = searchParams.has('shared');
 // ?page= is 1-based like the page label
-const startPage = (() => { const n = parseInt(qs.get('page') || qs.get('p'), 10); return n > 0 ? n - 1 : null; })();
+const startPage = (() => { const pageNum = parseInt(searchParams.get('page') || searchParams.get('p'), 10); return pageNum > 0 ? pageNum - 1 : null; })();
 renderRecents();
-if (S.preset && !getPresets()[S.preset]) { S.preset = ''; saveSettings(); }
+if (settings.preset && !getPresets()[settings.preset]) { settings.preset = ''; saveSettings(); }
 syncPresetBtn();
 pruneRecents();
 restoreQueue();
@@ -46,11 +46,11 @@ wake();
 if ('serviceWorker' in navigator)
   navigator.serviceWorker.register('sw.js').catch(() => {});
 if ('launchQueue' in window)
-  launchQueue.setConsumer(async p => {
-    const hs = [...(p.files || [])];
-    if (!hs.length) return;
-    if (hs.length > 1) return openQueue(hs);
-    openFile(await hs[0].getFile(), hs[0]);
+  launchQueue.setConsumer(async params => {
+    const handles = [...(params.files || [])];
+    if (!handles.length) return;
+    if (handles.length > 1) return openQueue(handles);
+    openFile(await handles[0].getFile(), handles[0]);
   });
 
 // ?src=url opens a remote archive directly (needs CORS on the host)
@@ -63,51 +63,51 @@ const confirmBig = async size => size <= 1.5e9 ||
 async function remoteHash(text) {
   try {
     const digest = await crypto.subtle.digest('SHA-256', new TextEncoder().encode(text));
-    return [...new Uint8Array(digest)].map(b => b.toString(16).padStart(2, '0')).join('');
+    return [...new Uint8Array(digest)].map(byte => byte.toString(16).padStart(2, '0')).join('');
   } catch {
-    let h = 2166136261;
-    for (const ch of text) {
-      h ^= ch.codePointAt(0);
-      h = Math.imul(h, 16777619);
+    let hash = 2166136261;
+    for (const char of text) {
+      hash ^= char.codePointAt(0);
+      hash = Math.imul(hash, 16777619);
     }
-    return (h >>> 0).toString(16);
+    return (hash >>> 0).toString(16);
   }
 }
 if (srcParam) {
-  const seq = openSeq;
+  const openId = openSequence;
   // bound the wait for response headers; once they arrive the body streams
   // unbounded so big files on slow links are not cut off mid-download
-  const ac = new AbortController();
-  const t = setTimeout(() => ac.abort(), 30000);
-  fetch(srcParam, { signal: ac.signal })
-    .then(async r => {
-      clearTimeout(t);
-      if (!r.ok) throw new Error(`HTTP ${r.status}`);
+  const controller = new AbortController();
+  const timeout = setTimeout(() => controller.abort(), 30000);
+  fetch(srcParam, { signal: controller.signal })
+    .then(async resp => {
+      clearTimeout(timeout);
+      if (!resp.ok) throw new Error(`HTTP ${resp.status}`);
       // content-length warns before the body is buffered; chunked
       // responses fall back to checking the blob size after
-      const len = +r.headers.get('content-length') || 0;
-      if (len && !(await confirmBig(len))) return null;
-      const b = await r.blob();
-      if (b.size !== len && !(await confirmBig(b.size))) return null;
+      const contentLen = +resp.headers.get('content-length') || 0;
+      if (contentLen && !(await confirmBig(contentLen))) return null;
+      const blob = await resp.blob();
+      if (blob.size !== contentLen && !(await confirmBig(blob.size))) return null;
       // the URL, not File.lastModified, identifies a remote book. Hash it:
       // signed URLs can carry tokens that should not persist in plain text
-      const u = new URL(srcParam, location.href);
-      const uh = await remoteHash(`${u.origin}${u.pathname}${u.search}`);
-      const ch = await fileContentHash(b);
-      return { b, fk: `remote:${uh}:${b.size}:${ch}` };
+      const parsed = new URL(srcParam, location.href);
+      const urlHash = await remoteHash(`${parsed.origin}${parsed.pathname}${parsed.search}`);
+      const contentHash = await fileContentHash(blob);
+      return { blob, fk: `remote:${urlHash}:${blob.size}:${contentHash}` };
     })
-    .then(async x => {
-      if (!x) return toast('Remote file not loaded');
-      if (openSeq !== seq) return;
-      const { b, fk } = x;
+    .then(async loaded => {
+      if (!loaded) return toast('Remote file not loaded');
+      if (openSequence !== openId) return;
+      const { blob, fk } = loaded;
       let name = 'remote.cbz';
       try { name = decodeURIComponent(new URL(srcParam, location.href).pathname.split('/').pop()) || name; } catch { }
-      openFile(new File([b], name), null, { start: startPage, fk });
+      openFile(new File([blob], name), null, { start: startPage, fk });
     })
-    .catch(e => {
-      clearTimeout(t);
-      toast(e.name === 'AbortError' ? 'Remote file timed out' :
-        `Could not load remote file: ${e.message}`);
+    .catch(error => {
+      clearTimeout(timeout);
+      toast(error.name === 'AbortError' ? 'Remote file timed out' :
+        `Could not load remote file: ${error.message}`);
     });
 }
 
@@ -115,61 +115,61 @@ if (srcParam) {
 // redirects here; a manifest lists them so multi-file shares are not dropped
 if (sharedParam) {
   history.replaceState(null, '', location.pathname);
-  const seq = openSeq;
+  const openId = openSequence;
   (async () => {
-    const c = await caches.open('mreader-share');
-    const manUrl = new URL('shared-manifest', location.href).href;
-    const man = await c.match(manUrl);
+    const cache = await caches.open('mreader-share');
+    const manifestUrl = new URL('shared-manifest', location.href).href;
+    const manifest = await cache.match(manifestUrl);
     let entries = null;
-    if (man) {
-      await c.delete(manUrl);
-      try { entries = await man.json(); } catch { }
+    if (manifest) {
+      await cache.delete(manifestUrl);
+      try { entries = await manifest.json(); } catch { }
     }
     if (Array.isArray(entries) && entries.length) {
       const files = [];
-      for (let i = 0; i < entries.length; i++) {
-        const e = entries[i] || {};
-        const u = new URL(`shared-file-${i}`, location.href).href;
-        const r = await c.match(u);
-        if (!r) continue;
-        await c.delete(u);
-        const b = await r.blob();
-        const name = typeof e.name === 'string' && e.name ? e.name : `shared-${i}.cbz`;
-        const hash = await fileContentHash(b);
-        files.push({ name, blob: b, hash });
+      for (let idx = 0; idx < entries.length; idx++) {
+        const entry = entries[idx] || {};
+        const fileUrl = new URL(`shared-file-${idx}`, location.href).href;
+        const resp = await cache.match(fileUrl);
+        if (!resp) continue;
+        await cache.delete(fileUrl);
+        const blob = await resp.blob();
+        const name = typeof entry.name === 'string' && entry.name ? entry.name : `shared-${idx}.cbz`;
+        const hash = await fileContentHash(blob);
+        files.push({ name, blob, hash });
       }
       if (!files.length) return toast('The shared file was not received');
-      if (openSeq !== seq) return;
+      if (openSequence !== openId) return;
       if (files.length === 1) {
-        const { name, blob: b, hash } = files[0];
-        openFile(new File([b], name), null, { fk: `shared:${name}:${b.size}:${hash}` });
+        const { name, blob, hash } = files[0];
+        openFile(new File([blob], name), null, { fk: `shared:${name}:${blob.size}:${hash}` });
       } else {
-        openQueue(files.map(({ name, blob: b, hash }) => ({
+        openQueue(files.map(({ name, blob, hash }) => ({
           name, path: name, loose: true,
-          getFile: () => Promise.resolve(new File([b], name)),
-          fk: `shared:${name}:${b.size}:${hash}`,
+          getFile: () => Promise.resolve(new File([blob], name)),
+          fk: `shared:${name}:${blob.size}:${hash}`,
         })));
       }
       return;
     }
     // shares parked before the manifest format held a single blob
-    const url = new URL('shared-file', location.href).href;
-    const r = await c.match(url);
-    if (!r) return toast('The shared file was not received');
-    await c.delete(url);
+    const fileUrl = new URL('shared-file', location.href).href;
+    const resp = await cache.match(fileUrl);
+    if (!resp) return toast('The shared file was not received');
+    await cache.delete(fileUrl);
     let name = 'shared.cbz';
-    try { name = decodeURIComponent(r.headers.get('x-name') || '') || name; } catch { }
-    const b = await r.blob();
-    const hash = await fileContentHash(b);
-    if (openSeq !== seq) return;
-    openFile(new File([b], name), null, { fk: `shared:${name}:${b.size}:${hash}` });
-  })().catch(e => toast(`Could not open the shared file: ${e.message}`));
+    try { name = decodeURIComponent(resp.headers.get('x-name') || '') || name; } catch { }
+    const blob = await resp.blob();
+    const hash = await fileContentHash(blob);
+    if (openSequence !== openId) return;
+    openFile(new File([blob], name), null, { fk: `shared:${name}:${blob.size}:${hash}` });
+  })().catch(error => toast(`Could not open the shared file: ${error.message}`));
 }
 
 // tiny hook for automated testing
 window.__reader = {
-  openBlob: (b, name) => openFile(new File([b], name || 'debug.cbz')),
-  S, V,
+  openBlob: (blob, name) => openFile(new File([blob], name || 'debug.cbz')),
+  S: settings, V: viewState,
   get pages() { return pages; },
   show, next, prev, setLayout, setFit, rotateBy,
   toggleBookmark, gotoPage, pickFolder, writeRecent, loupeHiResWidths,

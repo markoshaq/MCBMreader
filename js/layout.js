@@ -2,119 +2,119 @@
 
 import { rotatedDims } from './decode.js';
 import { pages } from './book.js';
-import { S } from './settings.js';
-import { V } from './state.js';
+import { settings } from './settings.js';
+import { viewState } from './state.js';
 import { MAX_DECODE_SIDE, stage, viewport } from './util.js';
 
-export let pairs = null, pairOf = [], pairSide = [], bookCW = 0, bookH = 0;
+export let pairs = null, pairOf = [], pairSide = [], bookCellWidth = 0, bookHeight = 0;
 export function buildPairs() {
   pairs = [];
   pairOf = new Array(pages.length);
   pairSide = [];
   // the shift adds one more lone page up front, for scans whose spreads are off by one
-  const alone = (S.cover === 'yes' ? 1 : 0) + (S.pairshift === 'on' ? 1 : 0);
-  const lead = S.dir === 'ltr' ? 'r' : 'l';   // cell a forward turn peels from
-  let sheet = lead;   // cell holding the leaf the next turn flips
-  bookCW = 0; bookH = 0;
-  let i = 0;
-  while (i < pages.length) {
-    const j = i + 1;
-    const group = (i >= alone && j < pages.length && !isWide(i) && !isWide(j)) ? [i, j] : [i];
-    const k = pairs.length;
-    if (group.length === 2 || isWide(i)) {
-      pairSide[k] = 'both';
-      sheet = lead;
+  const loneCount = (settings.cover === 'yes' ? 1 : 0) + (settings.pairshift === 'on' ? 1 : 0);
+  const leadCell = settings.dir === 'ltr' ? 'r' : 'l';   // cell a forward turn peels from
+  let turnCell = leadCell;   // cell holding the leaf the next turn flips
+  bookCellWidth = 0; bookHeight = 0;
+  let pageIdx = 0;
+  while (pageIdx < pages.length) {
+    const nextIdx = pageIdx + 1;
+    const spread = (pageIdx >= loneCount && nextIdx < pages.length && !isWide(pageIdx) && !isWide(nextIdx)) ? [pageIdx, nextIdx] : [pageIdx];
+    const pairIdx = pairs.length;
+    if (spread.length === 2 || isWide(pageIdx)) {
+      pairSide[pairIdx] = 'both';
+      turnCell = leadCell;
     } else {
       // the cover is a recto in both reading directions: always right cell
-      pairSide[k] = k === 0 ? 'r' : (sheet === 'r' ? 'l' : 'r');
-      sheet = pairSide[k];
+      pairSide[pairIdx] = pairIdx === 0 ? 'r' : (turnCell === 'r' ? 'l' : 'r');
+      turnCell = pairSide[pairIdx];
     }
-    for (const m of group) {
-      pairOf[m] = k;
-      const d = rotatedDims(m);
+    for (const page of spread) {
+      pairOf[page] = pairIdx;
+      const dims = rotatedDims(page);
       // the book's cells are sized once for the whole volume so the frame
       // never changes between spreads and turns only move the leaf
-      bookCW = Math.max(bookCW, isWide(m) ? d.w / 2 : d.w);
-      bookH = Math.max(bookH, d.h);
+      bookCellWidth = Math.max(bookCellWidth, isWide(page) ? dims.w / 2 : dims.w);
+      bookHeight = Math.max(bookHeight, dims.h);
     }
-    pairs.push(group);
-    i += group.length;
+    pairs.push(spread);
+    pageIdx += spread.length;
   }
 }
 
-export const spreadMode = () => S.layout === 'double';
-export function spreadIdxs(idx) {
+export const spreadMode = () => settings.layout === 'double';
+export function spreadIndices(idx) {
   if (!spreadMode() || !pairs) return [idx];
   return pairs[pairOf[idx]] || [idx];
 }
 
-export const isWide = i => { const d = rotatedDims(i); return d.w > d.h; };
+export const isWide = idx => { const dims = rotatedDims(idx); return dims.w > dims.h; };
 
 // pages keep their own aspect by default; optional uniform mode stretches
 // near-matches so the volume is one fixed object and turns never resize
-export const bookDims = i => {
-  const d = rotatedDims(i);
-  const cw = isWide(i) ? 2 * bookCW : bookCW;
-  const s = Math.min(cw / d.w, bookH / d.h);
-  const w = d.w * s, h = d.h * s;
-  if (S.stretch === 'on' && Math.abs(w / h - cw / bookH) / (cw / bookH) < 0.08)
-    return { w: cw, h: bookH };
-  return { w, h };
+export const bookDims = idx => {
+  const dims = rotatedDims(idx);
+  const cellWidth = isWide(idx) ? 2 * bookCellWidth : bookCellWidth;
+  const fitScale = Math.min(cellWidth / dims.w, bookHeight / dims.h);
+  const fitWidth = dims.w * fitScale, fitHeight = dims.h * fitScale;
+  if (settings.stretch === 'on' && Math.abs(fitWidth / fitHeight - cellWidth / bookHeight) / (cellWidth / bookHeight) < 0.08)
+    return { w: cellWidth, h: bookHeight };
+  return { w: fitWidth, h: fitHeight };
 };
 
 // a lone leaf rests on its book cell with the facing cell left empty, like
 // a cover or an inside-out leaf, so the frame is always a full spread wide
-export function soloSide(idxs) {
-  if (S.layout !== 'double' || !pairs || idxs.length !== 1) return null;
-  const d = rotatedDims(idxs[0]);
-  if (d.w > d.h) return null;   // spread scans span both cells
-  const s = pairSide[pairOf[idxs[0]]];
-  return s === 'l' || s === 'r' ? s : null;
+export function soloSide(indices) {
+  if (settings.layout !== 'double' || !pairs || indices.length !== 1) return null;
+  const dims = rotatedDims(indices[0]);
+  if (dims.w > dims.h) return null;   // spread scans span both cells
+  const side = pairSide[pairOf[indices[0]]];
+  return side === 'l' || side === 'r' ? side : null;
 }
 
 export function spreadDims() {
-  const idxs = spreadIdxs(V.idx);
+  const indices = spreadIndices(viewState.idx);
   // in double layout the frame is the volume's fixed size for every spread
-  if (spreadMode() && pairs) return { w: 2 * bookCW, h: bookH };
-  let w = 0, h = 0;
-  for (const i of idxs) {
-    const d = rotatedDims(i);
-    w += d.w; h = Math.max(h, d.h);
+  if (spreadMode() && pairs) return { w: 2 * bookCellWidth, h: bookHeight };
+  let width = 0, height = 0;
+  for (const idx of indices) {
+    const dims = rotatedDims(idx);
+    width += dims.w; height = Math.max(height, dims.h);
   }
-  return { w, h };
+  return { w: width, h: height };
 }
 
 function fits() {
-  const { w, h } = spreadDims();
-  const vw = viewport.clientWidth, vh = viewport.clientHeight;
-  if (S.fit === 'orig') return 1;
-  if (S.fit === 'width') return vw / w;
-  if (S.fit === 'height') return vh / h;
-  return Math.min(vw / w, vh / h);
+  const { w: spreadWidth, h: spreadHeight } = spreadDims();
+  const viewWidth = viewport.clientWidth, viewHeight = viewport.clientHeight;
+  if (settings.fit === 'orig') return 1;
+  if (settings.fit === 'width') return viewWidth / spreadWidth;
+  if (settings.fit === 'height') return viewHeight / spreadHeight;
+  return Math.min(viewWidth / spreadWidth, viewHeight / spreadHeight);
 }
 
-export function scale() { return fits() * V.zoom; }
+export function scale() { return fits() * viewState.zoom; }
 
-export function neededDecodeW(i = V.idx) {
-  const d = rotatedDims(i);
-  return Math.min(d.w * scale() * devicePixelRatio * 1.25, MAX_DECODE_SIDE);
+export function neededDecodeWidth(idx = viewState.idx) {
+  const dims = rotatedDims(idx);
+  return Math.min(dims.w * scale() * devicePixelRatio * 1.25, MAX_DECODE_SIDE);
 }
 
 function clampPan() {
-  const { w, h } = spreadDims();
-  const s = scale();
-  const vw = viewport.clientWidth, vh = viewport.clientHeight;
-  const cw = w * s, ch = h * s;
-  V.tx = cw <= vw ? (vw - cw) / 2 : Math.min(0, Math.max(vw - cw, V.tx));
-  V.ty = ch <= vh ? (vh - ch) / 2 : Math.min(0, Math.max(vh - ch, V.ty));
+  const { w: spreadWidth, h: spreadHeight } = spreadDims();
+  const stageScale = scale();
+  const viewWidth = viewport.clientWidth, viewHeight = viewport.clientHeight;
+  const drawWidth = spreadWidth * stageScale, drawHeight = spreadHeight * stageScale;
+  viewState.tx = drawWidth <= viewWidth ? (viewWidth - drawWidth) / 2 : Math.min(0, Math.max(viewWidth - drawWidth, viewState.tx));
+  viewState.ty = drawHeight <= viewHeight ? (viewHeight - drawHeight) / 2 : Math.min(0, Math.max(viewHeight - drawHeight, viewState.ty));
 }
 
 export function applyTransform() {
   clampPan();
-  stage.style.transform = `translate3d(${V.tx}px,${V.ty}px,0) scale(${scale()})`;
+  stage.style.transform = `translate3d(${viewState.tx}px,${viewState.ty}px,0) scale(${scale()})`;
 }
 
 export function resetPairs() {
   pairs = null; pairOf = []; pairSide = [];
-  bookCW = 0; bookH = 0;
+  bookCellWidth = 0; bookHeight = 0;
 }

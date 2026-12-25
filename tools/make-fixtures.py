@@ -191,7 +191,7 @@ def write_zipcrypto(path, pw, n=4):
 
 
 
-def write_zip_aes(path, pw='test1234', n=4, mem='AES256'):
+def write_zip_aes(path, pw='test1234', n=4, mem='AES256', info=None):
     """WinZip AES entries (method 99 + extra 0x9901); only 7z can write them."""
     exe = shutil.which('7zz') or shutil.which('7z')
     if not exe:
@@ -199,6 +199,10 @@ def write_zip_aes(path, pw='test1234', n=4, mem='AES256'):
         return
     with tempfile.TemporaryDirectory() as tmp:
         names = []
+        if info:
+            with open(os.path.join(tmp, 'ComicInfo.xml'), 'w') as f:
+                f.write(info)
+            names.append('ComicInfo.xml')
         for i in range(n):
             name = f'p{i}.jpg'
             with open(os.path.join(tmp, name), 'wb') as f:
@@ -412,7 +416,7 @@ def main():
         write_zipcrypto(os.path.join(OUT, 'I_encrypted.cbz'), 'test1234')
     except Exception as e:
         print('zipcrypto fixture failed:', e)
-    write_zip_aes(os.path.join(OUT, 'Z_aes256.cbz'), 'test1234')
+    write_zip_aes(os.path.join(OUT, 'Z_aes256.cbz'), 'test1234', info=COMICINFO)
     write_zip_aes(os.path.join(OUT, 'Z_aes128.cbz'), 'test1234', n=2, mem='AES128')
     write_bad('J_empty.cbz', b'')
     write_bad('K_notazip.cbz', b'this is not an archive at all')

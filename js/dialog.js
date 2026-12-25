@@ -2,12 +2,12 @@
 import { $, modalInert, trapTab } from './util.js';
 
 const askEl = $('ask'), askInput = $('askinput'), askHint = $('askhint'), askOk = $('askok');
-let askResolve = null, askPrev = null;
+let askResolve = null, prevFocus = null;
 export function ask({ title, hint = '', value = '', type = 'text', ok = 'OK' }) {
-  if (askResolve) { const r = askResolve; askResolve = null; r(null); }
-  return new Promise(res => {
-    askResolve = res;
-    askPrev = document.activeElement;
+  if (askResolve) { const pending = askResolve; askResolve = null; pending(null); }
+  return new Promise(resolve => {
+    askResolve = resolve;
+    prevFocus = document.activeElement;
     $('asktitle').textContent = title;
     askHint.textContent = hint;
     askHint.style.display = hint ? '' : 'none';
@@ -22,21 +22,21 @@ export function ask({ title, hint = '', value = '', type = 'text', ok = 'OK' }) 
     askInput.focus();
   });
 }
-function askDone(v) {
+function askDone(value) {
   if (!askResolve) return;
   askEl.classList.remove('on');
   modalInert(false);
-  const r = askResolve; askResolve = null;
-  r(v);
-  if (askPrev && askPrev.isConnected) askPrev.focus();
-  askPrev = null;
+  const resolve = askResolve; askResolve = null;
+  resolve(value);
+  if (prevFocus && prevFocus.isConnected) prevFocus.focus();
+  prevFocus = null;
 }
-$('askform').addEventListener('submit', e => { e.preventDefault(); askDone(askInput.value); });
+$('askform').addEventListener('submit', event => { event.preventDefault(); askDone(askInput.value); });
 $('askcancel').onclick = () => askDone(null);
-askEl.addEventListener('click', e => { if (e.target === askEl) askDone(null); });
+askEl.addEventListener('click', event => { if (event.target === askEl) askDone(null); });
 // reader shortcuts stay off while the dialog owns the keyboard
-askEl.addEventListener('keydown', e => {
-  e.stopPropagation();
-  if (e.key === 'Escape') askDone(null);
+askEl.addEventListener('keydown', event => {
+  event.stopPropagation();
+  if (event.key === 'Escape') askDone(null);
 });
 trapTab(askEl);

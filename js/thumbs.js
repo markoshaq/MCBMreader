@@ -3,168 +3,169 @@
 // Chromium animates the thumb gliding to a rail click. Handle seeks ourselves
 // so the thumb snaps, and keep press-drag working since native handling is off.
 import { actions } from './actions.js';
-import { archive, fileKey, pages } from './book.js';
-import { cropCanvas, cvCache, decodeAt, drawRotated, ensureCrop, ensureDims, rotatedDims } from './decode.js';
+import { currentArchive, fileKey, pages } from './book.js';
+import { cropCanvas, canvasCache, decodeAt, drawRotated, ensureCrop, ensureDims, rotatedDims } from './decode.js';
 import { idb } from './idb.js';
-import { pairOf, pairs, spreadIdxs, spreadMode } from './layout.js';
-import { S } from './settings.js';
-import { V, bmarks } from './state.js';
+import { pairOf, pairs, spreadIndices, spreadMode } from './layout.js';
+import { settings } from './settings.js';
+import { viewState, bookmarks } from './state.js';
 import { $, modalInert, slider, trapTab } from './util.js';
 
-function sliderSeek(e) {
-  const r = slider.getBoundingClientRect();
-  let f = (e.clientX - r.left) / r.width;
-  if (S.dir === 'rtl') f = 1 - f;
-  f = Math.max(0, Math.min(1, f));
-  let i = Math.round(f * (pages.length - 1));
+function sliderSeek(event) {
+  const rect = slider.getBoundingClientRect();
+  let frac = (event.clientX - rect.left) / rect.width;
+  if (settings.dir === 'rtl') frac = 1 - frac;
+  frac = Math.max(0, Math.min(1, frac));
+  let idx = Math.round(frac * (pages.length - 1));
   // double layout turns spreads, not pages: snap the seek to a spread's
   // first page so adjacent stops do not land on the same spread
-  if (spreadMode() && pairs) i = pairs[pairOf[i]][0];
-  if (+slider.value !== i) {
-    slider.value = i;
+  if (spreadMode() && pairs) idx = pairs[pairOf[idx]][0];
+  if (+slider.value !== idx) {
+    slider.value = idx;
     slider.dispatchEvent(new Event('input'));
   }
 }
-slider.addEventListener('pointerdown', e => {
-  if (!pages.length || slider.disabled || e.button !== 0) return;
-  e.preventDefault();
-  try { slider.setPointerCapture(e.pointerId); } catch { }
+slider.addEventListener('pointerdown', event => {
+  if (!pages.length || slider.disabled || event.button !== 0) return;
+  event.preventDefault();
+  try { slider.setPointerCapture(event.pointerId); } catch { }
   slider.focus({ focusVisible: false });
-  const from = V.idx;
-  sliderSeek(e);
-  const move = ev => sliderSeek(ev);
-  const up = ev => {
-    actions.pushHist(from, V.idx);
-    removeEventListener('pointermove', move);
-    removeEventListener('pointerup', up);
-    removeEventListener('pointercancel', up);
+  const fromIdx = viewState.idx;
+  sliderSeek(event);
+  const handleMove = event => sliderSeek(event);
+  const handleUp = event => {
+    actions.pushHist(fromIdx, viewState.idx);
+    removeEventListener('pointermove', handleMove);
+    removeEventListener('pointerup', handleUp);
+    removeEventListener('pointercancel', handleUp);
     // touch has no pointerleave: drop the preview on release
-    if (ev.pointerType === 'touch') { hideThumb(); hoverTick = -1; drawTicks(); }
+    if (event.pointerType === 'touch') { hideThumb(); hoverTick = -1; drawTicks(); }
     slider.blur();   // a focused slider swallows letter shortcuts and mis-steps RTL arrows
   };
-  addEventListener('pointermove', move);
-  addEventListener('pointerup', up);
-  addEventListener('pointercancel', up);
+  addEventListener('pointermove', handleMove);
+  addEventListener('pointerup', handleUp);
+  addEventListener('pointercancel', handleUp);
 });
 
 // per-page tick marks on the slider rail
 const ticksCv = $('ticks');
 let hoverTick = -1;
 function paintTicks() {
-  const w = slider.clientWidth;
+  const railWidth = slider.clientWidth;
   const ctx = ticksCv.getContext('2d');
-  const dpr = devicePixelRatio || 1;
-  ticksCv.width = Math.max(1, Math.round(w * dpr));
-  ticksCv.height = 8 * dpr;
-  ctx.scale(dpr, dpr);
-  const n = pages.length;
-  if (!w) return;
-  const cs = getComputedStyle(document.body);
+  const pixelRatio = devicePixelRatio || 1;
+  ticksCv.width = Math.max(1, Math.round(railWidth * pixelRatio));
+  ticksCv.height = 8 * pixelRatio;
+  ctx.scale(pixelRatio, pixelRatio);
+  const pageCount = pages.length;
+  if (!railWidth) return;
+  const bodyCss = getComputedStyle(document.body);
   // the input's own track is transparent; the rail lives here so the
   // thumb, painted above this canvas, covers whatever it passes
-  ctx.fillStyle = cs.getPropertyValue('--line').trim() || '#6e6e6e';
-  ctx.fillRect(0, 2, w, 4);
-  if (n < 2) return;
-  const inset = 5, span = w - inset * 2;   // matches thumb travel range
-  const tx = i => inset + (S.dir === 'rtl' ? 1 - i / (n - 1) : i / (n - 1)) * span;
-  ctx.fillStyle = cs.getPropertyValue('--dim').trim() || '#8a8a8a';
-  const step = Math.max(1, Math.ceil(n / span));
-  for (let i = 0; i < n; i += step)
-    ctx.fillRect(Math.round(tx(i)) - .5, 1, 1, 6);
+  ctx.fillStyle = bodyCss.getPropertyValue('--line').trim() || '#6e6e6e';
+  ctx.fillRect(0, 2, railWidth, 4);
+  if (pageCount < 2) return;
+  const inset = 5, span = railWidth - inset * 2;   // matches thumb travel range
+  const tickXPos = idx => inset + (settings.dir === 'rtl' ? 1 - idx / (pageCount - 1) : idx / (pageCount - 1)) * span;
+  ctx.fillStyle = bodyCss.getPropertyValue('--dim').trim() || '#8a8a8a';
+  const tickStep = Math.max(1, Math.ceil(pageCount / span));
+  for (let idx = 0; idx < pageCount; idx += tickStep)
+    ctx.fillRect(Math.round(tickXPos(idx)) - .5, 1, 1, 6);
   ctx.fillRect(2, 0, 3, 8);
-  ctx.fillRect(w - 5, 0, 3, 8);
-  ctx.fillStyle = cs.getPropertyValue('--acc').trim() || '#ef4444';
-  for (const p of bmarks) {
-    if (p >= n) continue;
-    ctx.fillRect(tx(p) - 1.5, 0, 3, 8);
+  ctx.fillRect(railWidth - 5, 0, 3, 8);
+  ctx.fillStyle = bodyCss.getPropertyValue('--acc').trim() || '#ef4444';
+  for (const pageIdx of bookmarks) {
+    if (pageIdx >= pageCount) continue;
+    ctx.fillRect(tickXPos(pageIdx) - 1.5, 0, 3, 8);
   }
-  if (hoverTick >= 0 && hoverTick < n) {
-    ctx.fillRect(tx(hoverTick) - 1.5, 0, 3, 8);
+  if (hoverTick >= 0 && hoverTick < pageCount) {
+    ctx.fillRect(tickXPos(hoverTick) - 1.5, 0, 3, 8);
   }
 }
-let ticksRAF = 0;
+let ticksFrame = 0;
 export function drawTicks() {
-  if (ticksRAF) return;
-  ticksRAF = requestAnimationFrame(() => { ticksRAF = 0; paintTicks(); });
+  if (ticksFrame) return;
+  ticksFrame = requestAnimationFrame(() => { ticksFrame = 0; paintTicks(); });
 }
 new ResizeObserver(drawTicks).observe(slider);
 
 // thumbnail preview while hovering the page slider
-const thumbEl = $('thumb'), thumbCv = thumbEl.querySelector('canvas');
+const thumbEl = $('thumb'), thumbCanvas = thumbEl.querySelector('canvas');
 const thumbLabel = thumbEl.querySelector('.tl');
 const thumbCache = new Map();
 let thumbReq = 0;
 export function hideThumb() { thumbEl.classList.remove('on'); }
-function placeThumb(x) {
-  const w = thumbEl.offsetWidth;
-  thumbEl.style.left = Math.max(4, Math.min(innerWidth - w - 4, x - w / 2)) + 'px';
+function placeThumb(clientX) {
+  const thumbW = thumbEl.offsetWidth;
+  thumbEl.style.left = Math.max(4, Math.min(innerWidth - thumbW - 4, clientX - thumbW / 2)) + 'px';
 }
-function drawThumbGrp(cvs) {
-  const ord = S.dir === 'rtl' && cvs.length > 1 ? [...cvs].reverse() : cvs;
-  const h = Math.min(160, Math.max(...ord.map(c => c.height)));
-  thumbCv.height = h;
-  thumbCv.width = ord.reduce((s, c) => s + Math.round(c.width * h / c.height), 0);
-  const g = thumbCv.getContext('2d');
-  let x = 0;
-  for (const c of ord) {
-    const w = c.width * h / c.height;
-    g.drawImage(c, x, 0, w, h);
-    x += w;
+function drawThumbGrp(canvasList) {
+  const ordered = settings.dir === 'rtl' && canvasList.length > 1 ? [...canvasList].reverse() : canvasList;
+  const drawHeight = Math.min(THUMB_MAX_HEIGHT, Math.max(...ordered.map(canvas => canvas.height)));
+  thumbCanvas.height = drawHeight;
+  thumbCanvas.width = ordered.reduce((total, canvas) => total + Math.round(canvas.width * drawHeight / canvas.height), 0);
+  const ctx = thumbCanvas.getContext('2d');
+  let xOffset = 0;
+  for (const canvas of ordered) {
+    const drawWidth = canvas.width * drawHeight / canvas.height;
+    ctx.drawImage(canvas, xOffset, 0, drawWidth, drawHeight);
+    xOffset += drawWidth;
   }
 }
 // size the placeholder exactly like drawThumbGrp will: cached pages use
-// their real canvas dims, cold pages decode ~96px wide so 96 x 96*h/w
-function blankThumb(grp) {
-  const cs = grp.map(p => {
-    const hit = thumbCache.get(p) || cvCache.get(p);
-    const cv = hit && (hit.cv || (hit.width ? hit : null));
-    if (cv && cv.width) return { w: cv.width, h: cv.height };
-    const d = rotatedDims(p), s = Math.min(1, 96 / d.w);
-    return { w: Math.max(8, Math.round(d.w * s)), h: Math.max(8, Math.round(d.h * s)) };
+// their real canvas dims, cold pages decode at THUMB_DECODE_WIDTH so width x THUMB_DECODE_WIDTH*h/w
+function blankThumb(spreadPages) {
+  const placeholderSizes = spreadPages.map(idx => {
+    const cached = thumbCache.get(idx) || canvasCache.get(idx);
+    const usableCanvas = cached && (cached.canvas || (cached.width ? cached : null));
+    if (usableCanvas && usableCanvas.width) return { w: usableCanvas.width, h: usableCanvas.height };
+    const dims = rotatedDims(idx), fitScale = Math.min(1, THUMB_DECODE_WIDTH / dims.w);
+    return { w: Math.max(8, Math.round(dims.w * fitScale)), h: Math.max(8, Math.round(dims.h * fitScale)) };
   });
-  const h = Math.min(160, Math.max(...cs.map(c => c.h)));
-  const w = Math.max(8, cs.reduce((s, c) => s + Math.round(c.w * h / c.h), 0));
-  thumbCv.width = w; thumbCv.height = h;
-  const c = thumbCv.getContext('2d');
-  c.fillStyle = getComputedStyle(document.body).getPropertyValue('--cardbg').trim() || '#111';
-  c.fillRect(0, 0, w, h);
+  const drawHeight = Math.min(THUMB_MAX_HEIGHT, Math.max(...placeholderSizes.map(size => size.h)));
+  const drawWidth = Math.max(8, placeholderSizes.reduce((total, size) => total + Math.round(size.w * drawHeight / size.h), 0));
+  thumbCanvas.width = drawWidth; thumbCanvas.height = drawHeight;
+  const ctx = thumbCanvas.getContext('2d');
+  ctx.fillStyle = getComputedStyle(document.body).getPropertyValue('--cardbg').trim() || '#111';
+  ctx.fillRect(0, 0, drawWidth, drawHeight);
 }
 const thumbPending = new Map();
 // a few decodes at a time: the first thumbs land fast and the grid fills
 // progressively, instead of 40 jobs competing and finishing in one pile
 let thumbActive = 0;
-const thumbQ = [];
+const thumbQueue = [];
 function pumpThumbs() {
-  while (thumbActive < 6 && thumbQ.length) {
+  while (thumbActive < THUMB_PARALLEL && thumbQueue.length) {
     thumbActive++;
-    thumbQ.shift().run();
+    thumbQueue.shift().run();
   }
 }
 function cancelThumbs() {
-  ++prefetchGen;
-  for (const j of thumbQ.splice(0)) j.cancel();
+  ++prefetchGeneration;
+  for (const job of thumbQueue.splice(0)) job.cancel();
 }
-const tKey = i => `t:${fileKey}:${i}`;
-let prefetchGen = 0;
+const thumbKey = idx => `t:${fileKey}:${idx}`;
+let prefetchGeneration = 0;
 const PREFETCH_THUMBS = 160, PERSIST_THUMBS = 240;
-const idleTick = () => new Promise(r => {
-  if ('requestIdleCallback' in window) requestIdleCallback(() => r(), { timeout: 220 });
-  else setTimeout(r, 60);
+const THUMB_DECODE_WIDTH = 96, THUMB_MAX_HEIGHT = 160, THUMB_CACHE_MAX = 24, THUMB_PARALLEL = 6, THUMB_DEBOUNCE_MS = 60;
+const idleTick = () => new Promise(resolve => {
+  if ('requestIdleCallback' in window) requestIdleCallback(() => resolve(), { timeout: 220 });
+  else setTimeout(resolve, 60);
 });
 // warm nearby thumbs in idle time; far pages still decode when the grid needs them
 export async function prefetchThumbs() {
-  const gen = ++prefetchGen, arc = archive, center = V.idx;
-  await new Promise(r => setTimeout(r, 2500));
-  const order = Array.from({ length: pages.length }, (_, i) => i)
-    .sort((a, b) => Math.abs(a - center) - Math.abs(b - center))
+  const generation = ++prefetchGeneration, archive = currentArchive, centerIdx = viewState.idx;
+  await new Promise(resolve => setTimeout(resolve, 2500));
+  const order = Array.from({ length: pages.length }, (_, idx) => idx)
+    .sort((a, b) => Math.abs(a - centerIdx) - Math.abs(b - centerIdx))
     .slice(0, PREFETCH_THUMBS);
-  for (const i of order) {
-    if (gen !== prefetchGen || archive !== arc) return;
-    while (thumbQ.length || thumbActive) {
-      await new Promise(r => setTimeout(r, 400));
-      if (gen !== prefetchGen || archive !== arc) return;
+  for (const idx of order) {
+    if (generation !== prefetchGeneration || currentArchive !== archive) return;
+    while (thumbQueue.length || thumbActive) {
+      await new Promise(resolve => setTimeout(resolve, 400));
+      if (generation !== prefetchGeneration || currentArchive !== archive) return;
     }
-    try { await thumbFor(i); } catch { }
+    try { await thumbFor(idx); } catch { }
     await idleTick();
   }
 }
@@ -174,111 +175,111 @@ async function thumbStorageOk() {
   const now = Date.now();
   if (now - quotaAt < 30000) return quotaOk;
   try {
-    const e = await navigator.storage.estimate();
+    const estimate = await navigator.storage.estimate();
     quotaAt = now;
-    quotaOk = !e.quota || (e.usage / e.quota < .85 && e.usage < 120 * 1024 * 1024);
+    quotaOk = !estimate.quota || (estimate.usage / estimate.quota < .85 && estimate.usage < 120 * 1024 * 1024);
   } catch { }
   return quotaOk;
 }
-export function thumbFor(i) {
-  const hit = thumbCache.get(i) || cvCache.get(i);
-  const hcv = hit && (hit.cv || (hit.width ? hit : null));
-  if (hcv) return Promise.resolve(hcv);
-  if (thumbPending.has(i)) return thumbPending.get(i);
+export function thumbFor(idx) {
+  const cached = thumbCache.get(idx) || canvasCache.get(idx);
+  const usableCanvas = cached && (cached.canvas || (cached.width ? cached : null));
+  if (usableCanvas) return Promise.resolve(usableCanvas);
+  if (thumbPending.has(idx)) return thumbPending.get(idx);
   // bind the job to the book that enqueued it: fileKey decides staleness,
-  // not showGen, so page turns under an open grid don't zero out decodes
-  const fk = fileKey, key = tKey(i);
-  const p = new Promise((res, rej) => {
-    thumbQ.push({
-      cancel: () => rej(new Error('cancelled')),
+  // not showGeneration, so page turns under an open grid don't zero out decodes
+  const bookFileKey = fileKey, key = thumbKey(idx);
+  const job = new Promise((resolve, reject) => {
+    thumbQueue.push({
+      cancel: () => reject(new Error('cancelled')),
       run: async () => {
-        const rot = V.rot;
+        const rotation = viewState.rot;
         try {
           // persisted thumbs make the grid instant on revisits
-          let bmp = null, persisted = false;
+          let bitmap = null, persisted = false;
           try {
-            const b = await idb.get(key, 'thumbs');
-            if (b) { bmp = await createImageBitmap(b); persisted = true; }
+            const blob = await idb.get(key, 'thumbs');
+            if (blob) { bitmap = await createImageBitmap(blob); persisted = true; }
           } catch { }
-          if (!bmp) {
-            await ensureDims(i);
+          if (!bitmap) {
+            await ensureDims(idx);
             // thumbs decode tiny and fast-quality; they only preview, never display full
-            bmp = await decodeAt(i, 96, true, 0);
+            bitmap = await decodeAt(idx, THUMB_DECODE_WIDTH, true, 0);
           }
-          let cv = drawRotated(bmp, 0);
-          if (bmp.close) bmp.close();
+          let canvas = drawRotated(bitmap, 0);
+          if (bitmap.close) bitmap.close();
           // the stored thumb is always the full page; trimming happens per view
-          if (!persisted) cv.toBlob(async b => {
+          if (!persisted) canvas.toBlob(async blob => {
             // thumbs are only worth persisting for books that can be reopened
-            if (b && fk === fileKey && i < PERSIST_THUMBS && await thumbStorageOk())
-              idb.put(key, b, 'thumbs').catch(() => { });
+            if (blob && bookFileKey === fileKey && idx < PERSIST_THUMBS && await thumbStorageOk())
+              idb.put(key, blob, 'thumbs').catch(() => { });
           }, 'image/jpeg', .75);
-          if (S.crop === 'on' && fk === fileKey) {
-            const c = await ensureCrop(i);
-            if (c.l || c.t || c.r || c.b) cv = cropCanvas(cv, c);
+          if (settings.crop === 'on' && bookFileKey === fileKey) {
+            const crop = await ensureCrop(idx);
+            if (crop.l || crop.t || crop.r || crop.b) canvas = cropCanvas(canvas, crop);
           }
-          if (rot) cv = drawRotated(cv, rot);
-          if (rot !== V.rot) throw new Error('stale rotation');
-          if (fk === fileKey) {
-            thumbCache.set(i, cv);
-            while (thumbCache.size > 24) {
-              const k = thumbCache.keys().next().value;
-              thumbCache.get(k).width = 0;
-              thumbCache.delete(k);
+          if (rotation) canvas = drawRotated(canvas, rotation);
+          if (rotation !== viewState.rot) throw new Error('stale rotation');
+          if (bookFileKey === fileKey) {
+            thumbCache.set(idx, canvas);
+            while (thumbCache.size > THUMB_CACHE_MAX) {
+              const oldestKey = thumbCache.keys().next().value;
+              thumbCache.get(oldestKey).width = 0;
+              thumbCache.delete(oldestKey);
             }
-          } else cv.width = 0;   // book changed mid-decode; index now points elsewhere
-          res(cv);
-        } catch (e) { rej(e); }
+          } else canvas.width = 0;   // book changed mid-decode; index now points elsewhere
+          resolve(canvas);
+        } catch (error) { reject(error); }
         finally { thumbActive--; pumpThumbs(); }
       },
     });
     pumpThumbs();
   });
-  thumbPending.set(i, p);
+  thumbPending.set(idx, job);
   // .finally would surface an unhandled rejection on cancel; only drop the
   // entry if it is still this job's, a newer book may have queued its own
-  const done = () => { if (thumbPending.get(i) === p) thumbPending.delete(i); };
-  p.then(done, done);
-  return p;
+  const cleanup = () => { if (thumbPending.get(idx) === job) thumbPending.delete(idx); };
+  job.then(cleanup, cleanup);
+  return job;
 }
-async function showThumb(i, clientX) {
-  const req = ++thumbReq;
+async function showThumb(idx, clientX) {
+  const reqId = ++thumbReq;
   try {
-    const cvs = await Promise.all(spreadIdxs(i).map(thumbFor));
-    if (req !== thumbReq) return;
-    drawThumbGrp(cvs);
+    const canvasList = await Promise.all(spreadIndices(idx).map(thumbFor));
+    if (reqId !== thumbReq) return;
+    drawThumbGrp(canvasList);
     placeThumb(clientX);
   } catch {
-    if (req === thumbReq) hideThumb();
+    if (reqId === thumbReq) hideThumb();
   }
 }
-let thumbT = 0, thumbX = 0;
-slider.addEventListener('pointermove', e => {
+let thumbTimer = 0, thumbX = 0;
+slider.addEventListener('pointermove', event => {
   if (!pages.length) return;
-  thumbX = e.clientX;
-  const r = slider.getBoundingClientRect();
-  let fx = (thumbX - r.left) / r.width;
-  if (S.dir === 'rtl') fx = 1 - fx;
-  const i = Math.max(0, Math.min(pages.length - 1,
-    Math.round(fx * (pages.length - 1))));
+  thumbX = event.clientX;
+  const rect = slider.getBoundingClientRect();
+  let frac = (thumbX - rect.left) / rect.width;
+  if (settings.dir === 'rtl') frac = 1 - frac;
+  const idx = Math.max(0, Math.min(pages.length - 1,
+    Math.round(frac * (pages.length - 1))));
   // instant feedback: cached thumb or black placeholder, decode debounces
   ++thumbReq;
   thumbEl.classList.add('on');
-  const grp = spreadIdxs(i);
-  thumbLabel.textContent = grp.length > 1
-    ? `Pages ${Math.min(...grp) + 1}-${Math.max(...grp) + 1}`
-    : 'Page ' + (i + 1);
-  const hit = grp.every(p => thumbCache.has(p));
-  if (hit) drawThumbGrp(grp.map(p => thumbCache.get(p))); else blankThumb(grp);
+  const spreadPages = spreadIndices(idx);
+  thumbLabel.textContent = spreadPages.length > 1
+    ? `Pages ${Math.min(...spreadPages) + 1}-${Math.max(...spreadPages) + 1}`
+    : 'Page ' + (idx + 1);
+  const allCached = spreadPages.every(pageIdx => thumbCache.has(pageIdx));
+  if (allCached) drawThumbGrp(spreadPages.map(pageIdx => thumbCache.get(pageIdx))); else blankThumb(spreadPages);
   placeThumb(thumbX);
-  hoverTick = i;
+  hoverTick = idx;
   drawTicks();
-  clearTimeout(thumbT);
-  if (!hit)
-    thumbT = setTimeout(() => showThumb(i, thumbX), 60);
+  clearTimeout(thumbTimer);
+  if (!allCached)
+    thumbTimer = setTimeout(() => showThumb(idx, thumbX), THUMB_DEBOUNCE_MS);
 });
 slider.addEventListener('pointerleave', () => {
-  clearTimeout(thumbT);
+  clearTimeout(thumbTimer);
   hideThumb();
   hoverTick = -1;
   drawTicks();
@@ -288,212 +289,212 @@ slider.addEventListener('pointerleave', () => {
 // viewport are mounted; spacer divs keep the scroll height honest so a
 // 2000-page book does not mean 2000 live buttons
 export const gridEl = $('grid'), gridWrap = gridEl.querySelector('.gridwrap');
-const gridXBtn = $('btnGridX');
-const topSp = document.createElement('div'), botSp = document.createElement('div');
-const gridState = { items: [], rows: [], ncols: 0, m0: -1, m1: -1, ro: null, focusGi: -1 };
-let gridIO = null, gridPrev = null, gridScrollRAF = 0;
-let gridRowH = 0, gridPitch = 0, gridColW = 0, gridWrapW = 0;
-const GRID_COL_MIN = 110, GRID_GAP = 10, GRID_ROWGAP = 14, GRID_OVERSCAN = 8;
+const gridXButton = $('btnGridX');
+const topSpacer = document.createElement('div'), botSpacer = document.createElement('div');
+const gridState = { items: [], rows: [], columnCount: 0, fromRow: -1, toRow: -1, resizer: null, focusIdx: -1 };
+let gridIO = null, gridPrevFocus = null, gridScrollFrame = 0;
+let gridRowHeight = 0, gridPitch = 0, gridColWidth = 0, gridWrapWidth = 0;
+const GRID_COL_MIN = 110, GRID_GAP = 12, GRID_ROWGAP = 16, GRID_OVERSCAN = 8;
 // the close button is fixed to the viewport; push it clear of the grid's
 // scrollbar, which only takes layout space on non-overlay scrollbars
-export function gridXPos() {
-  gridXBtn.style.right =
+export function placeGridXButton() {
+  gridXButton.style.right =
     `calc(max(12px, env(safe-area-inset-right)) + ${gridEl.offsetWidth - gridEl.clientWidth}px)`;
 }
-const gridColCount = w => Math.max(1, Math.floor((w + GRID_GAP) / (GRID_COL_MIN + GRID_GAP)));
+const gridColCount = width => Math.max(1, Math.floor((width + GRID_GAP) / (GRID_COL_MIN + GRID_GAP)));
 
 // css grid sparse flow packs rows left to right and never backtracks, so a
 // span-2 cell that does not fit closes the row and leaves at most one hole
 function buildGrid() {
-  const cur = spreadIdxs(V.idx);
-  const grpMode = spreadMode() && pairs;
-  const w = gridWrap.clientWidth || Math.max(0, gridEl.clientWidth - 32) || 800;
-  const ncols = gridColCount(w);
+  const currentSpreadIndices = spreadIndices(viewState.idx);
+  const grouped = spreadMode() && pairs;
+  const wrapWidth = gridWrap.clientWidth || Math.max(0, gridEl.clientWidth - 32) || 800;
+  const columnCount = gridColCount(wrapWidth);
   const items = [], rows = [];
-  let row = null, col = 0;
-  for (let i = 0; i < pages.length;) {
-    const grp = grpMode ? pairs[pairOf[i]] : [i];
-    const d = rotatedDims(grp[0]);
-    const multi = grp.length > 1;
-    const span = Math.min(multi || (grpMode && d.w > d.h) ? 2 : 1, ncols);
-    if (!row || span > ncols - col) { row = []; rows.push(row); col = 0; }
-    const it = { grp, multi, wide: span === 2, span, gi: items.length,
-      cur: grp.some(p => cur.includes(p)), r: rows.length - 1, c: col };
-    row.push(it); items.push(it); col += span;
-    i += grp.length;
+  let currentRow = null, column = 0;
+  for (let idx = 0; idx < pages.length;) {
+    const spread = grouped ? pairs[pairOf[idx]] : [idx];
+    const dims = rotatedDims(spread[0]);
+    const isPair = spread.length > 1;
+    const colSpan = Math.min(isPair || (grouped && dims.w > dims.h) ? 2 : 1, columnCount);
+    if (!currentRow || colSpan > columnCount - column) { currentRow = []; rows.push(currentRow); column = 0; }
+    const item = { spread, isPair, wide: colSpan === 2, colSpan, idx: items.length,
+      isCurrent: spread.some(pageIdx => currentSpreadIndices.includes(pageIdx)), rowIdx: rows.length - 1, colIdx: column };
+    currentRow.push(item); items.push(item); column += colSpan;
+    idx += spread.length;
   }
-  gridState.items = items; gridState.rows = rows; gridState.ncols = ncols;
-  gridWrapW = gridWrap.clientWidth || w;
-  gridColW = (gridWrapW - (ncols - 1) * GRID_GAP) / ncols;
+  gridState.items = items; gridState.rows = rows; gridState.columnCount = columnCount;
+  gridWrapWidth = gridWrap.clientWidth || wrapWidth;
+  gridColWidth = (gridWrapWidth - (columnCount - 1) * GRID_GAP) / columnCount;
 }
 
-function buildCell(it) {
-  const grp = it.grp;
-  const b = document.createElement('button');
-  b.className = 'gcell' + (it.wide ? ' wide' : '') + (it.multi ? ' multi' : '') +
-    (it.cur ? ' cur' : '');
-  b.dataset.i = grp.join(',');
-  b.dataset.gi = it.gi;
-  b.title = grp.map(p => pages[p]).join(', ');
-  const lo = Math.min(...grp) + 1, hi = Math.max(...grp) + 1;
-  b.innerHTML = `<span class="gt"></span><span class="gl">${lo === hi ? 'Page ' + lo : `Pages ${lo}-${hi}`}</span>`;
-  b.onclick = () => {
+function buildCell(item) {
+  const spread = item.spread;
+  const btn = document.createElement('button');
+  btn.className = 'gcell' + (item.wide ? ' wide' : '') + (item.isPair ? ' multi' : '') +
+    (item.isCurrent ? ' cur' : '');
+  btn.dataset.i = spread.join(',');
+  btn.dataset.idx = item.idx;
+  btn.title = spread.map(idx => pages[idx]).join(', ');
+  const first = Math.min(...spread) + 1, last = Math.max(...spread) + 1;
+  btn.innerHTML = `<span class="gt"></span><span class="gl">${first === last ? 'Page ' + first : `Pages ${first}-${last}`}</span>`;
+  btn.onclick = () => {
     closeGrid();
-    actions.jump(grp[0]);
+    actions.jump(spread[0]);
   };
-  return b;
+  return btn;
 }
 
-function setSpacers(r0, r1) {
-  topSp.style.height = r0 * gridPitch + 'px';
-  botSp.style.height = (gridState.rows.length - r1) * gridPitch + 'px';
+function setSpacers(fromRow, toRow) {
+  topSpacer.style.height = fromRow * gridPitch + 'px';
+  botSpacer.style.height = (gridState.rows.length - toRow) * gridPitch + 'px';
 }
-function mountWindow(r0, r1) {
-  r0 = Math.max(0, Math.min(r0, gridState.rows.length));
-  r1 = Math.max(r0, Math.min(r1, gridState.rows.length));
-  const same = r0 === gridState.m0 && r1 === gridState.m1;
-  gridState.m0 = r0; gridState.m1 = r1;
-  setSpacers(r0, r1);
+function mountWindow(fromRow, toRow) {
+  fromRow = Math.max(0, Math.min(fromRow, gridState.rows.length));
+  toRow = Math.max(fromRow, Math.min(toRow, gridState.rows.length));
+  const same = fromRow === gridState.fromRow && toRow === gridState.toRow;
+  gridState.fromRow = fromRow; gridState.toRow = toRow;
+  setSpacers(fromRow, toRow);
   if (same) return;
-  const els = [];
-  for (let r = r0; r < r1; r++) {
+  const rowEls = [];
+  for (let rowIdx = fromRow; rowIdx < toRow; rowIdx++) {
     const rowEl = document.createElement('div');
     rowEl.className = 'grow';
-    for (const it of gridState.rows[r]) rowEl.appendChild(buildCell(it));
-    els.push(rowEl);
+    for (const item of gridState.rows[rowIdx]) rowEl.appendChild(buildCell(item));
+    rowEls.push(rowEl);
   }
-  gridWrap.replaceChildren(topSp, ...els, botSp);
+  gridWrap.replaceChildren(topSpacer, ...rowEls, botSpacer);
   gridIO.disconnect();
-  gridWrap.querySelectorAll('.gcell').forEach(b => gridIO.observe(b));
+  gridWrap.querySelectorAll('.gcell').forEach(btn => gridIO.observe(btn));
   // a rebuild drops the focused button; hand focus back to the same page
-  const fgi = gridState.focusGi;
-  if (fgi >= 0 && fgi < gridState.items.length && !gridEl.contains(document.activeElement)) {
-    const fb = gridWrap.querySelector(`.gcell[data-gi="${fgi}"]`);
-    if (fb) fb.focus({ preventScroll: true });
+  const focusIdx = gridState.focusIdx;
+  if (focusIdx >= 0 && focusIdx < gridState.items.length && !gridEl.contains(document.activeElement)) {
+    const focusBtn = gridWrap.querySelector(`.gcell[data-idx="${focusIdx}"]`);
+    if (focusBtn) focusBtn.focus({ preventScroll: true });
   }
 }
 function visibleRows() {
-  const r0 = Math.max(0, Math.floor(gridEl.scrollTop / gridPitch) - GRID_OVERSCAN);
-  const r1 = Math.min(gridState.rows.length,
+  const fromRow = Math.max(0, Math.floor(gridEl.scrollTop / gridPitch) - GRID_OVERSCAN);
+  const toRow = Math.min(gridState.rows.length,
     Math.ceil((gridEl.scrollTop + gridEl.clientHeight) / gridPitch) + GRID_OVERSCAN);
-  return [r0, r1];
+  return [fromRow, toRow];
 }
 function syncWindow(force) {
   if (!gridPitch || !gridState.rows.length) return;
-  const [r0, r1] = visibleRows();
-  if (!force && r0 >= gridState.m0 + 2 && r1 <= gridState.m1 - 2) return;
-  mountWindow(r0, r1);
+  const [fromRow, toRow] = visibleRows();
+  if (!force && fromRow >= gridState.fromRow + 2 && toRow <= gridState.toRow - 2) return;
+  mountWindow(fromRow, toRow);
 }
 function onGridScroll() {
-  if (gridScrollRAF) return;
-  gridScrollRAF = requestAnimationFrame(() => { gridScrollRAF = 0; syncWindow(); });
+  if (gridScrollFrame) return;
+  gridScrollFrame = requestAnimationFrame(() => { gridScrollFrame = 0; syncWindow(); });
 }
 function measureGrid() {
   const rowEl = gridWrap.querySelector('.grow');
   if (rowEl) {
-    gridRowH = rowEl.offsetHeight;
-    gridPitch = gridRowH + GRID_ROWGAP;
+    gridRowHeight = rowEl.offsetHeight;
+    gridPitch = gridRowHeight + GRID_ROWGAP;
   }
-  gridWrapW = gridWrap.clientWidth || gridWrapW;
-  gridColW = (gridWrapW - (gridState.ncols - 1) * GRID_GAP) / gridState.ncols;
-  setSpacers(gridState.m0, gridState.m1);
+  gridWrapWidth = gridWrap.clientWidth || gridWrapWidth;
+  gridColWidth = (gridWrapWidth - (gridState.columnCount - 1) * GRID_GAP) / gridState.columnCount;
+  setSpacers(gridState.fromRow, gridState.toRow);
 }
 function rebuildGrid() {
   buildGrid();
-  gridState.m0 = gridState.m1 = -1;
+  gridState.fromRow = gridState.toRow = -1;
   syncWindow(true);
   measureGrid();
 }
 function onGridResize() {
-  const n = gridColCount(gridWrap.clientWidth || Math.max(0, gridEl.clientWidth - 32) || 800);
-  if (n === gridState.ncols) { measureGrid(); return; }
+  const cols = gridColCount(gridWrap.clientWidth || Math.max(0, gridEl.clientWidth - 32) || 800);
+  if (cols === gridState.columnCount) { measureGrid(); return; }
   rebuildGrid();
 }
 // virtual geometry for arrow-key nav: same scoring as before but computed
 // from row/col instead of reading rects, so unmounted cells still navigate
-function cellGeom(it) {
-  const w = it.span * gridColW + (it.span - 1) * GRID_GAP;
-  return { x: it.c * (gridColW + GRID_GAP) + w / 2, y: it.r * gridPitch + gridRowH / 2 };
+function cellCenter(item) {
+  const cellWidth = item.colSpan * gridColWidth + (item.colSpan - 1) * GRID_GAP;
+  return { x: item.colIdx * (gridColWidth + GRID_GAP) + cellWidth / 2, y: item.rowIdx * gridPitch + gridRowHeight / 2 };
 }
-function gridFocus(gi) {
-  const it = gridState.items[gi];
-  if (!it || !gridPitch) return;
-  const target = Math.max(0, it.r * gridPitch - (gridEl.clientHeight - gridRowH) / 2);
-  if (Math.abs(gridEl.scrollTop - target) > 1) gridEl.scrollTop = target;
+function gridFocus(idx) {
+  const item = gridState.items[idx];
+  if (!item || !gridPitch) return;
+  const targetTop = Math.max(0, item.rowIdx * gridPitch - (gridEl.clientHeight - gridRowHeight) / 2);
+  if (Math.abs(gridEl.scrollTop - targetTop) > 1) gridEl.scrollTop = targetTop;
   syncWindow(true);
-  const b = gridEl.querySelector(`.gcell[data-gi="${gi}"]`);
-  if (b) b.focus({ preventScroll: true });
+  const btn = gridEl.querySelector(`.gcell[data-idx="${idx}"]`);
+  if (btn) btn.focus({ preventScroll: true });
 }
-export function gridKey(e) {
+export function gridKey(event) {
   const items = gridState.items;
   if (!items.length) return;
-  const k = e.key;
-  let pick = -1;
-  if (k === 'Home') pick = 0;
-  else if (k === 'End') pick = items.length - 1;
-  else if (k === 'PageDown' || k === 'PageUp') {
-    gridEl.scrollBy({ top: (k === 'PageDown' ? 1 : -1) * gridEl.clientHeight * .85 });
-  } else if (/^Arrow/.test(k)) {
-    const ae = document.activeElement;
-    let gi = NaN;
-    if (ae && ae.dataset && ae.dataset.gi !== undefined) gi = +ae.dataset.gi;
-    if (!Number.isInteger(gi) || gi < 0 || gi >= items.length) gi = gridState.focusGi;
-    const cur = Number.isInteger(gi) && gi >= 0 && gi < items.length ? gi : -1;
-    if (cur < 0) pick = 0;
+  const key = event.key;
+  let target = -1;
+  if (key === 'Home') target = 0;
+  else if (key === 'End') target = items.length - 1;
+  else if (key === 'PageDown' || key === 'PageUp') {
+    gridEl.scrollBy({ top: (key === 'PageDown' ? 1 : -1) * gridEl.clientHeight * .85 });
+  } else if (/^Arrow/.test(key)) {
+    const activeEl = document.activeElement;
+    let idx = NaN;
+    if (activeEl && activeEl.dataset && activeEl.dataset.idx !== undefined) idx = +activeEl.dataset.idx;
+    if (!Number.isInteger(idx) || idx < 0 || idx >= items.length) idx = gridState.focusIdx;
+    const curIdx = Number.isInteger(idx) && idx >= 0 && idx < items.length ? idx : -1;
+    if (curIdx < 0) target = 0;
     else {
-      const r = cellGeom(items[cur]);
-      const cx = r.x, cy = r.y;
-      const dx = k === 'ArrowLeft' ? -1 : k === 'ArrowRight' ? 1 : 0;
-      const dy = k === 'ArrowUp' ? -1 : k === 'ArrowDown' ? 1 : 0;
-      let best = Infinity;
-      for (let j = 0; j < items.length; j++) {
-        if (j === cur) continue;
-        const q = cellGeom(items[j]);
-        const x = q.x, y = q.y;
-        if (dx < 0 && x >= cx - 2) continue;
-        if (dx > 0 && x <= cx + 2) continue;
-        if (dy < 0 && y >= cy - 2) continue;
-        if (dy > 0 && y <= cy + 2) continue;
-        const major = dx ? Math.abs(x - cx) : Math.abs(y - cy);
-        const minor = dx ? Math.abs(y - cy) : Math.abs(x - cx);
+      const center = cellCenter(items[curIdx]);
+      const centerX = center.x, centerY = center.y;
+      const dirX = key === 'ArrowLeft' ? -1 : key === 'ArrowRight' ? 1 : 0;
+      const dirY = key === 'ArrowUp' ? -1 : key === 'ArrowDown' ? 1 : 0;
+      let bestScore = Infinity;
+      for (let candidateIdx = 0; candidateIdx < items.length; candidateIdx++) {
+        if (candidateIdx === curIdx) continue;
+        const otherCenter = cellCenter(items[candidateIdx]);
+        const otherX = otherCenter.x, otherY = otherCenter.y;
+        if (dirX < 0 && otherX >= centerX - 2) continue;
+        if (dirX > 0 && otherX <= centerX + 2) continue;
+        if (dirY < 0 && otherY >= centerY - 2) continue;
+        if (dirY > 0 && otherY <= centerY + 2) continue;
+        const major = dirX ? Math.abs(otherX - centerX) : Math.abs(otherY - centerY);
+        const minor = dirX ? Math.abs(otherY - centerY) : Math.abs(otherX - centerX);
         const score = major + minor * 3;
-        if (score < best) { best = score; pick = j; }
+        if (score < bestScore) { bestScore = score; target = candidateIdx; }
       }
     }
   }
-  if (pick >= 0) gridFocus(pick);
-  if (k !== 'Enter' && k !== ' ') e.preventDefault();
+  if (target >= 0) gridFocus(target);
+  if (key !== 'Enter' && key !== ' ') event.preventDefault();
 }
 export function openGrid() {
   if (!pages.length || gridEl.classList.contains('on')) return;
-  gridPrev = document.activeElement;
+  gridPrevFocus = document.activeElement;
   gridEl.classList.add('on');
   $('btnGrid').setAttribute('aria-expanded', 'true');
   modalInert(true);
-  gridXPos();
+  placeGridXButton();
   gridEl.scrollTop = 0;
   gridIO && gridIO.disconnect();
-  gridIO = new IntersectionObserver(es => {
-    for (const en of es) {
-      const cell = en.target;
-      cell.dataset.on = en.isIntersecting ? '1' : '';
-      if (!en.isIntersecting) {
+  gridIO = new IntersectionObserver(entries => {
+    for (const entry of entries) {
+      const cell = entry.target;
+      cell.dataset.on = entry.isIntersecting ? '1' : '';
+      if (!entry.isIntersecting) {
         // hidden grid canvases are backing-store memory, not just DOM nodes
-        for (const cv of cell.querySelectorAll('.gt canvas')) cv.width = 0;
+        for (const canvas of cell.querySelectorAll('.gt canvas')) canvas.width = 0;
         cell.querySelector('.gt').replaceChildren();
         continue;
       }
-      const grp = cell.dataset.i.split(',').map(Number);
-      Promise.all(grp.map(thumbFor)).then(cvs => {
+      const spread = cell.dataset.i.split(',').map(Number);
+      Promise.all(spread.map(thumbFor)).then(canvasList => {
         if (!cell.isConnected || cell.dataset.on !== '1') return;
-        if (cvs.length > 1 && S.dir === 'rtl') cvs.reverse();
+        if (canvasList.length > 1 && settings.dir === 'rtl') canvasList.reverse();
         const frag = document.createDocumentFragment();
-        for (const cv of cvs) {
-          const tc = document.createElement('canvas');
-          tc.height = 340;
-          tc.width = Math.max(8, Math.round(340 * cv.width / cv.height));
-          tc.getContext('2d').drawImage(cv, 0, 0, tc.width, tc.height);
-          frag.appendChild(tc);
+        for (const canvas of canvasList) {
+          const thumb = document.createElement('canvas');
+          thumb.height = 340;
+          thumb.width = Math.max(8, Math.round(340 * canvas.width / canvas.height));
+          thumb.getContext('2d').drawImage(canvas, 0, 0, thumb.width, thumb.height);
+          frag.appendChild(thumb);
         }
         cell.querySelector('.gt').replaceChildren(frag);
       }).catch(() => {});
@@ -501,19 +502,19 @@ export function openGrid() {
   }, { root: gridEl, rootMargin: '100%' });
   buildGrid();
   // spacer math needs a pitch before the first row is measured
-  gridPitch = 204; gridRowH = 190;
-  const curIt = gridState.items.find(it => it.cur);
-  const r0 = curIt ? curIt.r : 0;
-  mountWindow(Math.max(0, r0 - 4), Math.min(gridState.rows.length, r0 + 16));
+  gridPitch = 204; gridRowHeight = 190;
+  const curItem = gridState.items.find(item => item.isCurrent);
+  const curRow = curItem ? curItem.rowIdx : 0;
+  mountWindow(Math.max(0, curRow - 4), Math.min(gridState.rows.length, curRow + 16));
   measureGrid();
-  const target = Math.max(0, r0 * gridPitch - (gridEl.clientHeight - gridRowH) / 2);
-  if (Math.abs(gridEl.scrollTop - target) > 1) gridEl.scrollTop = target;
+  const targetTop = Math.max(0, curRow * gridPitch - (gridEl.clientHeight - gridRowHeight) / 2);
+  if (Math.abs(gridEl.scrollTop - targetTop) > 1) gridEl.scrollTop = targetTop;
   syncWindow(true);
-  const b = gridEl.querySelector(curIt ? `.gcell[data-gi="${curIt.gi}"]` : '.gcell');
-  if (b) b.focus({ preventScroll: true });
+  const btn = gridEl.querySelector(curItem ? `.gcell[data-idx="${curItem.idx}"]` : '.gcell');
+  if (btn) btn.focus({ preventScroll: true });
   gridEl.addEventListener('scroll', onGridScroll);
-  gridState.ro = new ResizeObserver(onGridResize);
-  gridState.ro.observe(gridEl);
+  gridState.resizer = new ResizeObserver(onGridResize);
+  gridState.resizer.observe(gridEl);
 }
 export function closeGrid() {
   if (!gridEl.classList.contains('on')) return;
@@ -522,29 +523,29 @@ export function closeGrid() {
   modalInert(false);
   gridIO && gridIO.disconnect();
   gridIO = null;
-  gridState.ro && gridState.ro.disconnect();
-  gridState.ro = null;
+  gridState.resizer && gridState.resizer.disconnect();
+  gridState.resizer = null;
   gridEl.removeEventListener('scroll', onGridScroll);
-  cancelAnimationFrame(gridScrollRAF); gridScrollRAF = 0;
+  cancelAnimationFrame(gridScrollFrame); gridScrollFrame = 0;
   gridWrap.replaceChildren();
   gridState.items = []; gridState.rows = [];
-  gridState.m0 = gridState.m1 = -1;
-  gridState.focusGi = -1;
-  gridXBtn.style.right = '';
-  if (gridPrev && gridPrev.isConnected) gridPrev.focus();
-  gridPrev = null;
+  gridState.fromRow = gridState.toRow = -1;
+  gridState.focusIdx = -1;
+  gridXButton.style.right = '';
+  if (gridPrevFocus && gridPrevFocus.isConnected) gridPrevFocus.focus();
+  gridPrevFocus = null;
 }
 trapTab(gridEl);
-gridEl.addEventListener('focusin', e => {
-  const b = e.target.closest && e.target.closest('.gcell');
-  if (b) gridState.focusGi = +b.dataset.gi;
+gridEl.addEventListener('focusin', event => {
+  const btn = event.target.closest && event.target.closest('.gcell');
+  if (btn) gridState.focusIdx = +btn.dataset.idx;
 });
 $('btnGrid').onclick = openGrid;
 $('btnGridX').onclick = closeGrid;
 
 
 export function resetThumbs() {
-  thumbCache.forEach(c => c.width = 0); thumbCache.clear(); ++thumbReq;
+  thumbCache.forEach(canvas => canvas.width = 0); thumbCache.clear(); ++thumbReq;
   thumbPending.clear();
   cancelThumbs();
   hoverTick = -1;

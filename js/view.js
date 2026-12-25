@@ -1,39 +1,39 @@
 // view.js - page navigation, bookmarks, slideshow, page rendering
 import { actions } from './actions.js';
-import { archive, bookFile, fileKey, nextFileHandle, pages, savePos } from './book.js';
+import { currentArchive, bookFile, fileKey, nextFileHandle, pages, savePos } from './book.js';
 import { ensureAllDims, ensureCrop, ensureDims, fillCanvas, preloadAround, renderPage, resetCanvases, rotatedDims } from './decode.js';
 import { ask } from './dialog.js';
 import { bookFlip } from './flip.js';
 import { flowZoomAt, scrollToPage } from './flow.js';
-import { applyTransform, bookCW, bookDims, bookH, buildPairs, isWide, neededDecodeW, pairOf, pairs, resetPairs, scale, soloSide, spreadDims, spreadIdxs, spreadMode } from './layout.js';
-import { pageLabel, progTo, syncBmk } from './hud.js';
-import { S, animDur, reducedMotion, saveSettings } from './settings.js';
-import { V, bmarks, bumpShowGen, showGen } from './state.js';
+import { applyTransform, bookCellWidth, bookDims, bookHeight, buildPairs, isWide, neededDecodeWidth, pairOf, pairs, resetPairs, scale, soloSide, spreadDims, spreadIndices, spreadMode } from './layout.js';
+import { pageLabel, progTo, syncBookmark } from './hud.js';
+import { settings, animDur, reducedMotion, saveSettings } from './settings.js';
+import { viewState, bookmarks, bumpShowGeneration, showGeneration } from './state.js';
 import { drawTicks, prefetchThumbs, resetThumbs, thumbFor } from './thumbs.js';
-import { $, X_ICON, btnBmk, extOf, ls, pglabel, stage, toast, viewport } from './util.js';
+import { $, X_ICON, btnBookmark, extOf, local, pageLabelEl, stage, toast, viewport } from './util.js';
 
 actions.show = show; actions.jump = jump;
 // live half of the panel's per-book reset: position, rotation, zoom,
-// bookmarks. stored keys are wiped by the caller; S is the user's global
+// bookmarks. stored keys are wiped by the caller; settings is the user's global
 // default and must not move
 export function resetBookRuntime() {
   if (!pages.length) return;
-  const rotated = V.rot !== 0;
-  V.idx = 0;
-  V.rot = 0;
-  V.zoom = 1;
+  const rotated = viewState.rot !== 0;
+  viewState.idx = 0;
+  viewState.rot = 0;
+  viewState.zoom = 1;
   if (rotated) {
     resetCanvases();
     resetThumbs();
     resetPairs();
     prefetchThumbs();
   }
-  bmarks.length = 0;
+  bookmarks.length = 0;
   renderBookmarks();
   drawTicks();
-  syncBmk();
-  clearHist();
-  if (S.layout === 'flow') {
+  syncBookmark();
+  clearBackStack();
+  if (settings.layout === 'flow') {
     flowZoomAt(1);
     scrollToPage(0, true);
   } else {
@@ -47,71 +47,71 @@ actions.resetBookRuntime = resetBookRuntime;
 
 // ---------- back stack: big jumps can be undone, page turns are not recorded ----------
 
-const hist = [];
+const backStack = [];
 const btnBack = $('btnBack');
 function syncBack() {
-  btnBack.hidden = !hist.length;
-  if (hist.length) btnBack.title = `Back to page ${hist[hist.length - 1] + 1} (Backspace)`;
+  btnBack.hidden = !backStack.length;
+  if (backStack.length) btnBack.title = `Back to page ${backStack[backStack.length - 1] + 1} (Backspace)`;
 }
-const stepDist = (a, b) => spreadMode() && pairs ? Math.abs(pairOf[a] - pairOf[b]) : Math.abs(a - b);
-export function pushHist(from = V.idx, to = null) {
+const stepDist = (from, to) => spreadMode() && pairs ? Math.abs(pairOf[from] - pairOf[to]) : Math.abs(from - to);
+export function pushHist(from = viewState.idx, to = null) {
   if (!pages.length || (to != null && stepDist(from, to) <= 1)) return;
-  if (hist[hist.length - 1] === from) return;
-  hist.push(from);
-  if (hist.length > 20) hist.shift();
+  if (backStack[backStack.length - 1] === from) return;
+  backStack.push(from);
+  if (backStack.length > 20) backStack.shift();
   syncBack();
 }
 actions.pushHist = pushHist;
-export function jump(p) {
-  if (slideT) applySlideshow();   // a manual jump restarts the countdown
-  p = Math.max(0, Math.min(pages.length - 1, p));
-  pushHist(V.idx, p);
-  S.layout === 'flow' ? scrollToPage(p) : show(p);
+export function jump(page) {
+  if (slideTimer) applySlideshow();   // a manual jump restarts the countdown
+  page = Math.max(0, Math.min(pages.length - 1, page));
+  pushHist(viewState.idx, page);
+  settings.layout === 'flow' ? scrollToPage(page) : show(page);
 }
-export function histBack() {
-  if (!hist.length || !pages.length) return;
-  if (slideT) applySlideshow();
-  const p = Math.min(hist.pop(), pages.length - 1);
+export function historyBack() {
+  if (!backStack.length || !pages.length) return;
+  if (slideTimer) applySlideshow();
+  const page = Math.min(backStack.pop(), pages.length - 1);
   syncBack();
-  S.layout === 'flow' ? scrollToPage(p) : show(p);
+  settings.layout === 'flow' ? scrollToPage(page) : show(page);
 }
-btnBack.onclick = histBack;
-function clearHist() { hist.length = 0; syncBack(); }
+btnBack.onclick = historyBack;
+function clearBackStack() { backStack.length = 0; syncBack(); }
 
 // folder queue neighbours; backward auto-advance lands on the last page
 export function openSibling(step, toEnd = false) {
-  const h = nextFileHandle(step);
-  if (!h) return false;
-  toast(`Opening ${h.name}${toEnd ? ' (last page)' : ''}`, 2000);
-  actions.openHandle(h, toEnd);
+  const handle = nextFileHandle(step);
+  if (!handle) return false;
+  toast(`Opening ${handle.name}${toEnd ? ' (last page)' : ''}`, 2000);
+  actions.openHandle(handle, toEnd);
   return true;
 }
 
-function downloadBlob(b, name) {
-  const a = document.createElement('a');
-  a.href = URL.createObjectURL(b);
-  a.download = name;
-  document.body.appendChild(a); a.click(); a.remove();
-  setTimeout(() => URL.revokeObjectURL(a.href), 4000);
+function downloadBlob(blob, name) {
+  const link = document.createElement('a');
+  link.href = URL.createObjectURL(blob);
+  link.download = name;
+  document.body.appendChild(link); link.click(); link.remove();
+  setTimeout(() => URL.revokeObjectURL(link.href), 4000);
 }
 const saveBase = () => ((bookFile && bookFile.name) || 'page').replace(/\.[^.]+$/, '');
 const savePad = () => String(pages.length).length;
 // full-resolution copy of what is on screen, one file per page
 export async function savePages() {
   if (!pages.length) return;
-  const idxs = spreadIdxs(V.idx);
+  const indices = spreadIndices(viewState.idx);
   const base = saveBase(), pad = savePad();
   try {
-    for (const i of idxs) {
-      await ensureDims(i);
-      const cv = await renderPage(i, rotatedDims(i).w, false);
-      const b = await new Promise(r => cv.toBlob(r, 'image/png'));
-      if (!b) throw new Error('Could not encode the page');
-      downloadBlob(b, `${base}-p${String(i + 1).padStart(pad, '0')}.png`);
+    for (const idx of indices) {
+      await ensureDims(idx);
+      const canvas = await renderPage(idx, rotatedDims(idx).w, false);
+      const blob = await new Promise(resolve => canvas.toBlob(resolve, 'image/png'));
+      if (!blob) throw new Error('Could not encode the page');
+      downloadBlob(blob, `${base}-p${String(idx + 1).padStart(pad, '0')}.png`);
     }
-    const lo = Math.min(...idxs) + 1, hi = Math.max(...idxs) + 1;
-    toast(lo === hi ? `Saved page ${lo}` : `Saved pages ${lo}-${hi}`, 1600);
-  } catch (e) { toast(e.message || 'Could not save the page'); }
+    const first = Math.min(...indices) + 1, last = Math.max(...indices) + 1;
+    toast(first === last ? `Saved page ${first}` : `Saved pages ${first}-${last}`, 1600);
+  } catch (error) { toast(error.message || 'Could not save the page'); }
 }
 
 const ORIG_MIME = {
@@ -119,31 +119,31 @@ const ORIG_MIME = {
   '.gif': 'image/gif', '.bmp': 'image/bmp', '.avif': 'image/avif', '.tif': 'image/tiff', '.tiff': 'image/tiff',
 };
 export async function saveOriginalPages() {
-  if (!pages.length || !archive || !archive.getBlob) return toast('No original page file to save');
-  const idxs = spreadIdxs(V.idx);
+  if (!pages.length || !currentArchive || !currentArchive.getBlob) return toast('No original page file to save');
+  const indices = spreadIndices(viewState.idx);
   const base = saveBase(), pad = savePad();
   try {
-    for (const i of idxs) {
-      const ext = extOf(pages[i]) || '.img';
-      const raw = await archive.getBlob(i);
-      const b = raw.type ? raw : new Blob([raw], { type: ORIG_MIME[ext] || 'application/octet-stream' });
-      downloadBlob(b, `${base}-p${String(i + 1).padStart(pad, '0')}${ext}`);
+    for (const idx of indices) {
+      const ext = extOf(pages[idx]) || '.img';
+      const original = await currentArchive.getBlob(idx);
+      const blob = original.type ? original : new Blob([original], { type: ORIG_MIME[ext] || 'application/octet-stream' });
+      downloadBlob(blob, `${base}-p${String(idx + 1).padStart(pad, '0')}${ext}`);
     }
-    const lo = Math.min(...idxs) + 1, hi = Math.max(...idxs) + 1;
-    toast(lo === hi ? `Saved original page ${lo}` : `Saved original pages ${lo}-${hi}`, 1600);
-  } catch (e) { toast(e.message || 'Could not save the page'); }
+    const first = Math.min(...indices) + 1, last = Math.max(...indices) + 1;
+    toast(first === last ? `Saved original page ${first}` : `Saved original pages ${first}-${last}`, 1600);
+  } catch (error) { toast(error.message || 'Could not save the page'); }
 }
 
-let slideT = 0, shownIdxs = null;
+let slideTimer = 0, shownIndices = null;
 export function applySlideshow() {
-  clearInterval(slideT); slideT = 0;
-  const secs = +S.slideshow;
+  clearInterval(slideTimer); slideTimer = 0;
+  const secs = +settings.slideshow;
   if (!secs || !pages.length) return;
-  slideT = setInterval(() => {
-    const last = S.layout === 'flow' ? V.idx >= pages.length - 1
-      : Math.max(...spreadIdxs(V.idx)) >= pages.length - 1;
+  slideTimer = setInterval(() => {
+    const last = settings.layout === 'flow' ? viewState.idx >= pages.length - 1
+      : Math.max(...spreadIndices(viewState.idx)) >= pages.length - 1;
     if (!pages.length || (last && !nextFileHandle(1))) {
-      S.slideshow = '0'; applySlideshow(); actions.syncPanel(); saveSettings(); toast('End of book');
+      settings.slideshow = '0'; applySlideshow(); actions.syncPanel(); saveSettings(); toast('End of book');
       return;
     }
     next();
@@ -152,267 +152,267 @@ export function applySlideshow() {
 
 export async function gotoPage() {
   if (!pages.length) return;
-  const n = await ask({
+  const answer = await ask({
     title: 'Go to page', hint: `1 to ${pages.length}`,
-    value: String(Math.min(...spreadIdxs(V.idx)) + 1), type: 'tel', ok: 'Go',
+    value: String(Math.min(...spreadIndices(viewState.idx)) + 1), type: 'tel', ok: 'Go',
   });
-  if (n == null) return;
-  jump(Math.max(1, Math.min(pages.length, parseInt(n, 10) || 1)) - 1);
+  if (answer == null) return;
+  jump(Math.max(1, Math.min(pages.length, parseInt(answer, 10) || 1)) - 1);
 }
-pglabel.onclick = gotoPage;
+pageLabelEl.onclick = gotoPage;
 
 export function toggleBookmark() {
   if (!fileKey || !pages.length) return;
-  const p = Math.min(...spreadIdxs(V.idx));
-  const i = bmarks.indexOf(p);
-  if (i < 0) {
-    bmarks.push(p);
-    bmarks.sort((a, b) => a - b);
-    toast(`Bookmarked page ${p + 1}`, 1200);
+  const pageIdx = Math.min(...spreadIndices(viewState.idx));
+  const idx = bookmarks.indexOf(pageIdx);
+  if (idx < 0) {
+    bookmarks.push(pageIdx);
+    bookmarks.sort((a, b) => a - b);
+    toast(`Bookmarked page ${pageIdx + 1}`, 1200);
   } else {
-    bmarks.splice(i, 1);
-    toast(`Removed bookmark on page ${p + 1}`, 1200);
+    bookmarks.splice(idx, 1);
+    toast(`Removed bookmark on page ${pageIdx + 1}`, 1200);
   }
-  if (fileKey) ls.set('mreader.bmk.' + fileKey, JSON.stringify(bmarks));
+  if (fileKey) local.set('mreader.bmk.' + fileKey, JSON.stringify(bookmarks));
   renderBookmarks();
   drawTicks();
-  syncBmk();
+  syncBookmark();
 }
-btnBmk.onclick = toggleBookmark;
+btnBookmark.onclick = toggleBookmark;
 
 export function renderBookmarks() {
-  const w = $('bookmarks');
-  w.replaceChildren();
-  if (!bmarks.length) {
-    const h = document.createElement('div');
-    h.className = 'hint';
-    h.textContent = 'No bookmarks. Press B on a page to save it.';
-    w.appendChild(h);
+  const bookmarksEl = $('bookmarks');
+  bookmarksEl.replaceChildren();
+  if (!bookmarks.length) {
+    const hint = document.createElement('div');
+    hint.className = 'hint';
+    hint.textContent = 'No bookmarks. Press B on a page to save it.';
+    bookmarksEl.appendChild(hint);
     return;
   }
-  for (const p of bmarks) {
-    const row = document.createElement('div');
-    row.className = 'lrow';
-    const b = document.createElement('button');
-    const t = document.createElement('canvas');
-    t.className = 'bmthumb';
-    t.width = 40; t.height = 54;
-    thumbFor(p).then(cv => {
-      if (!t.isConnected) return;
-      const s = Math.min(40 / cv.width, 54 / cv.height);
-      const w = cv.width * s, h = cv.height * s;
-      t.getContext('2d').drawImage(cv, (40 - w) / 2, (54 - h) / 2, w, h);
+  for (const pageIdx of bookmarks) {
+    const rowEl = document.createElement('div');
+    rowEl.className = 'lrow';
+    const btn = document.createElement('button');
+    const thumb = document.createElement('canvas');
+    thumb.className = 'bmthumb';
+    thumb.width = 40; thumb.height = 54;
+    thumbFor(pageIdx).then(canvas => {
+      if (!thumb.isConnected) return;
+      const fit = Math.min(40 / canvas.width, 54 / canvas.height);
+      const drawW = canvas.width * fit, drawH = canvas.height * fit;
+      thumb.getContext('2d').drawImage(canvas, (40 - drawW) / 2, (54 - drawH) / 2, drawW, drawH);
     }).catch(() => {});
-    b.append(t, 'Page ' + (p + 1));
-    b.onclick = () => { actions.setPanel(false); jump(p); };
-    const x = document.createElement('button');
-    x.className = 'bmx icon';
-    x.setAttribute('aria-label', `Remove bookmark on page ${p + 1}`);
-    x.innerHTML = X_ICON;
-    x.onclick = () => {
-      bmarks.splice(bmarks.indexOf(p), 1);
-      if (fileKey) ls.set('mreader.bmk.' + fileKey, JSON.stringify(bmarks));
+    btn.append(thumb, 'Page ' + (pageIdx + 1));
+    btn.onclick = () => { actions.setPanel(false); jump(pageIdx); };
+    const remove = document.createElement('button');
+    remove.className = 'bmx icon';
+    remove.setAttribute('aria-label', `Remove bookmark on page ${pageIdx + 1}`);
+    remove.innerHTML = X_ICON;
+    remove.onclick = () => {
+      bookmarks.splice(bookmarks.indexOf(pageIdx), 1);
+      if (fileKey) local.set('mreader.bmk.' + fileKey, JSON.stringify(bookmarks));
       renderBookmarks();
       drawTicks();
-      syncBmk();
+      syncBookmark();
     };
-    row.append(b, x);
-    w.appendChild(row);
+    rowEl.append(btn, remove);
+    bookmarksEl.appendChild(rowEl);
   }
 }
 
-export async function show(idx, dir = 0) {
+export async function show(pageIdx, dir = 0) {
   if (!pages.length) return;
-  const gen = bumpShowGen();
-  let provFrame = null;
+  const generation = bumpShowGeneration();
+  let provisionalFrame = null;
   // the spread really on stage: pairs may have been rebuilt (rotate,
   // direction, cover) since it was rendered, so re-deriving is wrong
-  const oldIdxs = shownIdxs || spreadIdxs(V.idx);
-  // where the old spread sits on screen, before V moves to the new one
-  const from = stage.firstChild ? { s: scale(), tx: V.tx, ty: V.ty } : null;
+  const prevIndices = shownIndices || spreadIndices(viewState.idx);
+  // where the old spread sits on screen, before viewState moves to the new one
+  const oldTransform = stage.firstChild ? { scale: scale(), x: viewState.tx, y: viewState.ty } : null;
 
   // remember where the view is anchored, in content fractions, for keep-zoom
   let anchor = null;
-  if (S.keepzoom === 'keep' && stage.firstChild) {
-    const { w, h } = spreadDims();
-    const s = scale();
+  if (settings.keepzoom === 'keep' && stage.firstChild) {
+    const { w: spreadWidth, h: spreadHeight } = spreadDims();
+    const stageScale = scale();
     anchor = {
-      fx: (viewport.clientWidth / 2 - V.tx) / (w * s),
-      fy: (viewport.clientHeight / 2 - V.ty) / (h * s),
-      zoom: V.zoom,
+      fx: (viewport.clientWidth / 2 - viewState.tx) / (spreadWidth * stageScale),
+      fy: (viewport.clientHeight / 2 - viewState.ty) / (spreadHeight * stageScale),
+      zoom: viewState.zoom,
     };
   }
-  V.idx = Math.max(0, Math.min(pages.length - 1, idx));
+  viewState.idx = Math.max(0, Math.min(pages.length - 1, pageIdx));
 
-  // keep V.idx as the requested member page so toggling pairing (cover alone
+  // keep viewState.idx as the requested member page so toggling pairing (cover alone
   // on/off) anchors on the same page instead of walking backward each flip
   if (spreadMode() && !pairs) {
     // paint from the spread's own dims on a provisional frame instead of
     // waiting for the full index; the background pass below corrects
     // pairing and cell size once every page is measured
-    try { await ensureDims(V.idx); buildPairs(); } catch { }
-    if (gen !== showGen) return;
-    provFrame = pairs.join('|') + bookCW + 'x' + bookH;
+    try { await ensureDims(viewState.idx); buildPairs(); } catch { }
+    if (generation !== showGeneration) return;
+    provisionalFrame = pairs.join('|') + bookCellWidth + 'x' + bookHeight;
   }
-  const idxs = spreadIdxs(V.idx);
+  const indices = spreadIndices(viewState.idx);
   // trimmed frames must be known before the placeholders get their size
-  try { await Promise.all(idxs.map(i => ensureDims(i).then(() => S.crop === 'on' && ensureCrop(i)))); } catch { }
-  if (gen !== showGen) return;
+  try { await Promise.all(indices.map(idx => ensureDims(idx).then(() => settings.crop === 'on' && ensureCrop(idx)))); } catch { }
+  if (generation !== showGeneration) return;
 
-  const had = !!stage.firstChild;
+  const hadSpread = !!stage.firstChild;
   const bookMode = spreadMode() && !!pairs;
-  const ordered = S.dir === 'rtl' ? [...idxs].reverse() : idxs;
-  const div = document.createElement('div');
-  div.className = 'spread' + (bookMode ? ' book' : '');
-  div.style.gap = bookMode ? '0' : '8px';
-  const pdims = i => bookMode ? bookDims(i) : rotatedDims(i);
-  const mkCv = i => {
-    const d = pdims(i);
-    const cv = document.createElement('canvas');
-    cv.className = 'page';
-    cv.setAttribute('role', 'img');
-    cv.setAttribute('aria-label', `Page ${i + 1}`);
-    cv.style.width = d.w + 'px';
-    cv.style.height = d.h + 'px';
-    cv.dataset.i = i;
-    return cv;
+  const ordered = settings.dir === 'rtl' ? [...indices].reverse() : indices;
+  const spreadEl = document.createElement('div');
+  spreadEl.className = 'spread' + (bookMode ? ' book' : '');
+  spreadEl.style.gap = bookMode ? '0' : '8px';
+  const dimsFor = idx => bookMode ? bookDims(idx) : rotatedDims(idx);
+  const makeCanvas = idx => {
+    const pageDims = dimsFor(idx);
+    const canvas = document.createElement('canvas');
+    canvas.className = 'page';
+    canvas.setAttribute('role', 'img');
+    canvas.setAttribute('aria-label', `Page ${idx + 1}`);
+    canvas.style.width = pageDims.w + 'px';
+    canvas.style.height = pageDims.h + 'px';
+    canvas.dataset.i = idx;
+    return canvas;
   };
   // book spreads sit in the volume's fixed cells: pages hug the spine edge
   // of their cell and solos leave the facing cell empty, so the frame is
   // identical for every spread and a turn only ever moves the leaf
   if (bookMode) {
-    const cell = (i, left) => {
-      const c = document.createElement('div');
-      c.style.cssText = `width:${bookCW}px;height:${bookH}px;flex:none;` +
+    const makeCell = (idx, left) => {
+      const cell = document.createElement('div');
+      cell.style.cssText = `width:${bookCellWidth}px;height:${bookHeight}px;flex:none;` +
         `display:flex;align-items:center;justify-content:${left ? 'flex-end' : 'flex-start'}`;
-      if (i != null) {
-        const cv = mkCv(i);
-        cv.style.borderRadius = ordered.length === 1 ? '7px'
+      if (idx != null) {
+        const canvas = makeCanvas(idx);
+        canvas.style.borderRadius = ordered.length === 1 ? '7px'
           : left ? '7px 0 0 7px' : '0 7px 7px 0';
-        c.appendChild(cv);
+        cell.appendChild(canvas);
       }
-      return c;
+      return cell;
     };
-    const one = ordered.length === 1;
-    if (one && isWide(ordered[0])) {
-      const d0 = bookDims(ordered[0]);
-      div.style.width = Math.max(2 * bookCW, d0.w) + 'px';
-      div.style.justifyContent = 'center';
-      const cv = mkCv(ordered[0]);
-      cv.style.borderRadius = '7px';
-      div.appendChild(cv);
-    } else if (one) {
-      const side = soloSide(idxs);
-      div.append(side === 'r' ? cell(null) : cell(ordered[0], true),
-                 side === 'r' ? cell(ordered[0], false) : cell(null));
+    const solo = ordered.length === 1;
+    if (solo && isWide(ordered[0])) {
+      const dims = bookDims(ordered[0]);
+      spreadEl.style.width = Math.max(2 * bookCellWidth, dims.w) + 'px';
+      spreadEl.style.justifyContent = 'center';
+      const canvas = makeCanvas(ordered[0]);
+      canvas.style.borderRadius = '7px';
+      spreadEl.appendChild(canvas);
+    } else if (solo) {
+      const side = soloSide(indices);
+      spreadEl.append(side === 'r' ? makeCell(null) : makeCell(ordered[0], true),
+                 side === 'r' ? makeCell(ordered[0], false) : makeCell(null));
     } else {
-      ordered.forEach((i, k) => div.appendChild(cell(i, k === 0)));
-      const sp = document.createElement('i');
-      sp.className = 'bspine';
-      sp.style.left = bookCW + 'px';
-      div.appendChild(sp);
+      ordered.forEach((idx, colIdx) => spreadEl.appendChild(makeCell(idx, colIdx === 0)));
+      const spine = document.createElement('i');
+      spine.className = 'bspine';
+      spine.style.left = bookCellWidth + 'px';
+      spreadEl.appendChild(spine);
     }
   } else {
-    for (const i of ordered) div.appendChild(mkCv(i));
+    for (const idx of ordered) spreadEl.appendChild(makeCanvas(idx));
   }
 
   if (anchor) {
-    V.zoom = anchor.zoom;
-    const s = scale();
-    const { w, h } = spreadDims();
-    V.tx = viewport.clientWidth / 2 - anchor.fx * w * s;
-    V.ty = viewport.clientHeight / 2 - anchor.fy * h * s;
+    viewState.zoom = anchor.zoom;
+    const stageScale = scale();
+    const { w: spreadWidth, h: spreadHeight } = spreadDims();
+    viewState.tx = viewport.clientWidth / 2 - anchor.fx * spreadWidth * stageScale;
+    viewState.ty = viewport.clientHeight / 2 - anchor.fy * spreadHeight * stageScale;
   } else {
     // the first show after an open keeps the zoom openFile restored;
     // every later spread lands reset to fit
-    if (shownIdxs) V.zoom = 1;
-    const s = scale();
-    V.tx = (viewport.clientWidth - spreadDims().w * s) / 2;
-    V.ty = (viewport.clientHeight - spreadDims().h * s) / 2;
+    if (shownIndices) viewState.zoom = 1;
+    const stageScale = scale();
+    viewState.tx = (viewport.clientWidth - spreadDims().w * stageScale) / 2;
+    viewState.ty = (viewport.clientHeight - spreadDims().h * stageScale) / 2;
   }
 
-  const doFlip = bookMode && dir && had && S.anim === 'on' && !reducedMotion();
+  const doFlip = bookMode && dir && hadSpread && settings.anim === 'on' && !reducedMotion();
   if (doFlip) {
-    try { await bookFlip(oldIdxs, idxs, dir, gen, from); } catch { }
-    if (gen !== showGen) return;
+    try { await bookFlip(prevIndices, indices, dir, generation, oldTransform); } catch { }
+    if (generation !== showGeneration) return;
   }
-  stage.replaceChildren(div);
+  stage.replaceChildren(spreadEl);
 
-  if (!doFlip && dir && had && S.anim === 'on' && !reducedMotion()) {
+  if (!doFlip && dir && hadSpread && settings.anim === 'on' && !reducedMotion()) {
     // new page enters from the side the reader is moving toward
-    const side = (dir > 0) !== (S.dir === 'rtl') ? 1 : -1;
-    const ms = animDur(220);
-    div.style.transition = 'none';
-    div.style.transform = `translateX(${side * Math.min(viewport.clientWidth * 0.4, 640)}px)`;
-    div.style.opacity = '0';
+    const side = (dir > 0) !== (settings.dir === 'rtl') ? 1 : -1;
+    const duration = animDur(220);
+    spreadEl.style.transition = 'none';
+    spreadEl.style.transform = `translateX(${side * Math.min(viewport.clientWidth * 0.4, 640)}px)`;
+    spreadEl.style.opacity = '0';
     requestAnimationFrame(() => requestAnimationFrame(() => {
-      div.style.transition = `transform ${ms}ms ease-out, opacity ${ms}ms ease-out`;
-      div.style.transform = '';
-      div.style.opacity = '';
+      spreadEl.style.transition = `transform ${duration}ms ease-out, opacity ${duration}ms ease-out`;
+      spreadEl.style.transform = '';
+      spreadEl.style.opacity = '';
     }));
-    progTo(idxs, ms);
-  } else if (dir && had) {
+    progTo(indices, duration);
+  } else if (dir && hadSpread) {
     // the swap is instant but the bar still slides
-    progTo(idxs, animDur(180));
+    progTo(indices, animDur(180));
   }
 
   applyTransform();
   pageLabel();
   savePos();
 
-  for (const el of div.querySelectorAll('canvas.page')) {
-    const i = +el.dataset.i;
-    fillCanvas(el, i, neededDecodeW(i), gen);
+  for (const canvas of spreadEl.querySelectorAll('canvas.page')) {
+    const idx = +canvas.dataset.i;
+    fillCanvas(canvas, idx, neededDecodeWidth(idx), generation);
   }
-  preloadAround(V.idx, neededDecodeW);
-  shownIdxs = idxs;
-  if (provFrame !== null) {
+  preloadAround(viewState.idx, neededDecodeWidth);
+  shownIndices = indices;
+  if (provisionalFrame !== null) {
     // let the first paint settle, then index the rest and re-render once
     // if the real dims changed the frame or the pairing
-    const want = provFrame;
+    const expected = provisionalFrame;
     setTimeout(() => {
       ensureAllDims().then(() => {
         if (!spreadMode() || !pairs) return;
         buildPairs();
-        if (pairs.join('|') + bookCW + 'x' + bookH !== want && !flipBusy) show(V.idx);
+        if (pairs.join('|') + bookCellWidth + 'x' + bookHeight !== expected && !flipBusy) show(viewState.idx);
       }).catch(() => { });
     }, 150);
   }
 }
 let flipBusy = false, flipPending = 0;
-function go(dIdx) {
+function go(delta) {
   if (!pages.length) return;
-  if (slideT) applySlideshow();   // any turn, manual or timed, restarts the countdown
-  if (S.layout === 'double' && flipBusy) { flipPending = dIdx; return; }
-  if (S.layout === 'flow') {
-    const t = V.idx + dIdx;
-    if (dIdx > 0 && t > pages.length - 1) {
+  if (slideTimer) applySlideshow();   // any turn, manual or timed, restarts the countdown
+  if (settings.layout === 'double' && flipBusy) { flipPending = delta; return; }
+  if (settings.layout === 'flow') {
+    const probe = viewState.idx + delta;
+    if (delta > 0 && probe > pages.length - 1) {
       if (openSibling(1)) return;
-    } else if (dIdx < 0 && t < 0) {
+    } else if (delta < 0 && probe < 0) {
       if (openSibling(-1, true)) return;
     }
-    scrollToPage(t);
+    scrollToPage(probe);
     return;
   }
-  const idxs = spreadIdxs(V.idx);
-  const prs = spreadMode() ? pairs : null;
-  const g = prs ? pairOf[V.idx] : 0;
-  if (dIdx > 0 && (prs ? g >= prs.length - 1 : Math.max(...idxs) >= pages.length - 1)) {
-    if (!openSibling(1)) edgeNudge(dIdx);
+  const indices = spreadIndices(viewState.idx);
+  const pairList = spreadMode() ? pairs : null;
+  const pairIdx = pairList ? pairOf[viewState.idx] : 0;
+  if (delta > 0 && (pairList ? pairIdx >= pairList.length - 1 : Math.max(...indices) >= pages.length - 1)) {
+    if (!openSibling(1)) edgeNudge(delta);
     return;
   }
-  if (dIdx < 0 && (prs ? g <= 0 : Math.min(...idxs) <= 0)) {
-    if (!openSibling(-1, true)) edgeNudge(dIdx);
+  if (delta < 0 && (pairList ? pairIdx <= 0 : Math.min(...indices) <= 0)) {
+    if (!openSibling(-1, true)) edgeNudge(delta);
     return;
   }
-  const target = prs ? prs[g + dIdx][0] : V.idx + dIdx;
-  if (S.layout !== 'double') { show(target, Math.sign(dIdx)); return; }
+  const target = pairList ? pairList[pairIdx + delta][0] : viewState.idx + delta;
+  if (settings.layout !== 'double') { show(target, Math.sign(delta)); return; }
   // flag the turn synchronously so a rapid second turn queues instead of
   // starting an overlapping flip while show() is still in its awaits
   flipBusy = true;
-  show(target, Math.sign(dIdx)).finally(() => {
+  show(target, Math.sign(delta)).finally(() => {
     flipBusy = false;
-    if (flipPending) { const d = flipPending; flipPending = 0; go(d); }
+    if (flipPending) { const pending = flipPending; flipPending = 0; go(pending); }
   });
 }
 
@@ -423,7 +423,7 @@ function edgeNudge(dir) {
     toast(dir > 0 ? 'This is the last page' : 'This is the first page', 1200);
     return;
   }
-  const side = (dir > 0) !== (S.dir === 'rtl') ? -1 : 1;
+  const side = (dir > 0) !== (settings.dir === 'rtl') ? -1 : 1;
   stage.style.setProperty('--nudgex', side * 44 + 'px');
   stage.classList.remove('edge');
   void stage.offsetWidth;
@@ -436,4 +436,4 @@ function edgeNudge(dir) {
 export function next() { go(1); }
 export function prev() { go(-1); }
 
-export function resetFlip() { flipBusy = false; flipPending = 0; shownIdxs = null; clearHist(); }
+export function resetFlip() { flipBusy = false; flipPending = 0; shownIndices = null; clearBackStack(); }

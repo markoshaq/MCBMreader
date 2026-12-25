@@ -1,49 +1,49 @@
 // flow.js - continuous scroll layout
 
-import { cvCache, ensureAllDims, renderPage, rotatedDims, slicePage } from './decode.js';
-import { archive, pages, savePos } from './book.js';
+import { canvasCache, ensureAllDims, renderPage, rotatedDims, slicePage } from './decode.js';
+import { currentArchive, pages, savePos } from './book.js';
 import { pageLabel, zoomBadge } from './hud.js';
-import { S, fkeyMul } from './settings.js';
-import { V } from './state.js';
-import { MAX_DECODE_SIDE, flow, flowcol, stage, toast, viewport } from './util.js';
+import { settings, scrollSpeedMul } from './settings.js';
+import { viewState } from './state.js';
+import { MAX_DECODE_SIDE, flow, flowColumn, stage, toast, viewport } from './util.js';
 
 export function applyFlowCol() {
-  flowcol.classList.toggle('gapless', S.flowgap === 'gapless');
-  flowcol.classList.toggle('webtoon', S.webtoon === 'on');
+  flowColumn.classList.toggle('gapless', settings.flowgap === 'gapless');
+  flowColumn.classList.toggle('webtoon', settings.webtoon === 'on');
 }
 export function applyFlowSb() {
-  flow.classList.toggle('nosb', S.flowsb === 'off');
+  flow.classList.toggle('nosb', settings.flowsb === 'off');
 }
 // ---------- continuous scroll mode ----------
 
-const flowState = { built: 0, io: null };
-let flowDecodeT = 0, flowBuildGen = 0, flowWPass = 0;
+const flowState = { built: 0, observer: null };
+let flowDecodeTimer = 0, flowBuildGen = 0, flowWPass = 0;
 
 function flowWidthPx() {
   // only width fit maps onto a column; the rest stay on the width slider.
   // webtoon is always full bleed
-  const base = S.webtoon === 'on' || S.fit === 'width' ? flow.clientWidth
-    : Math.min(viewport.clientWidth * S.floww / 100, 1400);
-  return Math.round(base * V.zoom);
+  const base = settings.webtoon === 'on' || settings.fit === 'width' ? flow.clientWidth
+    : Math.min(viewport.clientWidth * settings.floww / 100, 1400);
+  return Math.round(base * viewState.zoom);
 }
 
 function buildFlow(done) {
   flowWPass++;   // stop a chunked width pass still walking the old holders
-  flowcol.replaceChildren();
+  flowColumn.replaceChildren();
   flowState.built = 0;
-  flowState.io && flowState.io.disconnect();
-  const io = new IntersectionObserver(es => {
-    for (const en of es) {
-      const holder = en.target;
-      const i = +holder.dataset.i;
-      if (!en.isIntersecting) {
+  flowState.observer && flowState.observer.disconnect();
+  const observer = new IntersectionObserver(entries => {
+    for (const entry of entries) {
+      const holder = entry.target;
+      const idx = +holder.dataset.i;
+      if (!entry.isIntersecting) {
         // out of view: free the pixels, the holder keeps the layout space.
-        // a canvas still owned by cvCache keeps its pixels so re-entry is free
+        // a canvas still owned by canvasCache keeps its pixels so re-entry is free
         if (holder.dataset.done) {
-          const rec = cvCache.get(i);
-          const kept = rec && (rec.cvs || [rec.cv]);
-          holder.querySelectorAll('canvas').forEach(cv => {
-            if (!kept || !kept.includes(cv)) cv.width = 0;
+          const cached = canvasCache.get(idx);
+          const kept = cached && (cached.canvasList || [cached.canvas]);
+          holder.querySelectorAll('canvas').forEach(canvas => {
+            if (!kept || !kept.includes(canvas)) canvas.width = 0;
           });
           holder.replaceChildren();
           delete holder.dataset.done;
@@ -52,76 +52,76 @@ function buildFlow(done) {
       }
       if (holder.dataset.done) continue;
       holder.dataset.done = '1';
-      fillHolder(holder, i, e => toast(`Page ${i + 1}: ${e.message}`));
+      fillHolder(holder, idx, error => toast(`Page ${idx + 1}: ${error.message}`));
     }
   }, { root: flow, rootMargin: '150% 0px' });
-  flowState.io = io;
+  flowState.observer = observer;
 
-  const colW = flowWidthPx();
+  const colWidth = flowWidthPx();
   // thousands of holders in one frame janks; append in batches instead
-  const gen = ++flowBuildGen;
-  let i = 0;
+  const generation = ++flowBuildGen;
+  let idx = 0;
   const step = () => {
-    if (gen !== flowBuildGen) return;
-    const end = Math.min(pages.length, i + 250);
-    for (; i < end; i++) {
+    if (generation !== flowBuildGen) return;
+    const end = Math.min(pages.length, idx + 250);
+    for (; idx < end; idx++) {
       const holder = document.createElement('div');
       holder.className = 'flowholder';
-      holder.dataset.i = i;
-      const d = rotatedDims(i);
-      holder.style.width = colW + 'px';
-      holder.style.height = Math.round(colW * d.h / d.w) + 'px';
-      flowcol.appendChild(holder);
-      io.observe(holder);
+      holder.dataset.i = idx;
+      const dims = rotatedDims(idx);
+      holder.style.width = colWidth + 'px';
+      holder.style.height = Math.round(colWidth * dims.h / dims.w) + 'px';
+      flowColumn.appendChild(holder);
+      observer.observe(holder);
     }
-    if (i < pages.length) { setTimeout(step, 0); return; }
+    if (idx < pages.length) { setTimeout(step, 0); return; }
     flowState.built = pages.length;
     done && done();
   };
   step();
 }
 
-function flowTargetW(i, cssW) {
-  const d = rotatedDims(i);
-  const srcCap = archive && archive.vector ? Infinity : d.w;
-  return Math.min(cssW * devicePixelRatio * 1.5, MAX_DECODE_SIDE, srcCap);
+function flowTargetW(idx, cssWidth) {
+  const dims = rotatedDims(idx);
+  const srcCap = currentArchive && currentArchive.vector ? Infinity : dims.w;
+  return Math.min(cssWidth * devicePixelRatio * 1.5, MAX_DECODE_SIDE, srcCap);
 }
 
 // tall pages decode as stacked slices in webtoon, one canvas otherwise
-function fillHolder(holder, i, onerr) {
-  const d = rotatedDims(i);
-  const target = flowTargetW(i, holder.clientWidth);
-  const job = S.webtoon === 'on' && d.h > MAX_DECODE_SIDE
-    ? slicePage(i, target) : renderPage(i, target, true).then(cv => [cv]);
-  job.then(cvs => {
+function fillHolder(holder, idx, onError) {
+  const dims = rotatedDims(idx);
+  const targetW = flowTargetW(idx, holder.clientWidth);
+  const job = settings.webtoon === 'on' && dims.h > MAX_DECODE_SIDE
+    ? slicePage(idx, targetW) : renderPage(idx, targetW, true).then(canvas => [canvas]);
+  job.then(canvasList => {
     if (!holder.isConnected || !holder.dataset.done) return;
-    for (const cv of cvs) {
-      cv.className = 'flowpage';
-      cv.removeAttribute('style');
-      cv.setAttribute('role', 'img');
-      cv.setAttribute('aria-label', `Page ${i + 1}`);
-      holder.appendChild(cv);
+    for (const canvas of canvasList) {
+      canvas.className = 'flowpage';
+      canvas.removeAttribute('style');
+      canvas.setAttribute('role', 'img');
+      canvas.setAttribute('aria-label', `Page ${idx + 1}`);
+      holder.appendChild(canvas);
     }
-  }).catch(onerr);
+  }).catch(onError);
 }
 
 export function enterFlow() {
   stage.style.display = 'none';
   flow.classList.add('on');
   applyFlowCol();
-  const arc = archive;
+  const archive = currentArchive;
   // build on provisional heights right away; once the full index lands,
   // correct the holder sizes and snap back to the target page unless the
   // reader has scrolled somewhere else in the meantime
-  const target = V.idx;
-  let top0 = 0;
-  buildFlow(() => { scrollToPage(target, true); top0 = flow.scrollTop; });
+  const target = viewState.idx;
+  let topBefore = 0;
+  buildFlow(() => { scrollToPage(target, true); topBefore = flow.scrollTop; });
   // 400ms: let the first viewport decodes finish before the index competes
   setTimeout(() => {
-    if (S.layout !== 'flow' || archive !== arc) return;
+    if (settings.layout !== 'flow' || currentArchive !== archive) return;
     ensureAllDims().then(() => {
-      if (S.layout !== 'flow' || archive !== arc) return;
-      if (Math.abs(flow.scrollTop - top0) < 4) scrollToPage(target, true);
+      if (settings.layout !== 'flow' || currentArchive !== archive) return;
+      if (Math.abs(flow.scrollTop - topBefore) < 4) scrollToPage(target, true);
       scheduleFlowWidths();
     }).catch(() => { });
   }, 400);
@@ -134,43 +134,43 @@ export function exitFlow() {
   stage.style.display = '';
 }
 
-export const rebuildFlow = () => buildFlow(() => scrollToPage(V.idx, true));
+export const rebuildFlow = () => buildFlow(() => scrollToPage(viewState.idx, true));
 
-export function scrollToPage(i, instant) {
-  i = Math.max(0, Math.min(pages.length - 1, i));
+export function scrollToPage(idx, instant) {
+  idx = Math.max(0, Math.min(pages.length - 1, idx));
   flowKeyStop();
-  const el = flowcol.children[i];
-  if (el) {
+  const element = flowColumn.children[idx];
+  if (element) {
     // smooth only for single page turns; a long smooth jump whips through the book
-    const smooth = !instant && S.anim === 'on' && Math.abs(i - V.idx) <= 1;
-    flow.scrollTo({ top: el.offsetTop - (S.flowgap === 'gapless' || S.webtoon === 'on' ? 0 : 12), behavior: smooth ? 'smooth' : 'auto' });
+    const smooth = !instant && settings.anim === 'on' && Math.abs(idx - viewState.idx) <= 1;
+    flow.scrollTo({ top: element.offsetTop - (settings.flowgap === 'gapless' || settings.webtoon === 'on' ? 0 : 12), behavior: smooth ? 'smooth' : 'auto' });
   }
-  V.idx = i;
+  viewState.idx = idx;
   pageLabel();
   savePos();
 }
 
 // arrow keys scroll at the configured pace the moment the key goes down and
 // stop the frame it comes up; any other scroll input takes over immediately
-let fkeyV = 0, fkeyRAF = 0, fkeyT = 0;
+let keyVel = 0, keyFrame = 0, keyTime = 0;
 export function flowKeyStop() {
-  fkeyV = 0;
-  if (fkeyRAF) { cancelAnimationFrame(fkeyRAF); fkeyRAF = 0; }
+  keyVel = 0;
+  if (keyFrame) { cancelAnimationFrame(keyFrame); keyFrame = 0; }
 }
-export function flowKeyScroll(v) {
-  fkeyV = v;
-  if (!v || fkeyRAF) { if (!v) flowKeyStop(); return; }
-  fkeyT = performance.now();
+export function flowKeyScroll(direction) {
+  keyVel = direction;
+  if (!direction || keyFrame) { if (!direction) flowKeyStop(); return; }
+  keyTime = performance.now();
   const step = now => {
-    const dt = Math.min(0.1, (now - fkeyT) / 1000);
-    fkeyT = now;
+    const dt = Math.min(0.1, (now - keyTime) / 1000);
+    keyTime = now;
     const max = flow.scrollHeight - flow.clientHeight;
-    const nt = Math.max(0, Math.min(max, flow.scrollTop + fkeyV * 620 * fkeyMul() * dt));
-    if ((fkeyV > 0 && nt >= max) || (fkeyV < 0 && nt <= 0)) fkeyV = 0;
-    flow.scrollTop = nt;
-    fkeyRAF = fkeyV ? requestAnimationFrame(step) : 0;
+    const nextScrollTop = Math.max(0, Math.min(max, flow.scrollTop + keyVel * 620 * scrollSpeedMul() * dt));
+    if ((keyVel > 0 && nextScrollTop >= max) || (keyVel < 0 && nextScrollTop <= 0)) keyVel = 0;
+    flow.scrollTop = nextScrollTop;
+    keyFrame = keyVel ? requestAnimationFrame(step) : 0;
   };
-  fkeyRAF = requestAnimationFrame(step);
+  keyFrame = requestAnimationFrame(step);
 }
 flow.addEventListener('wheel', flowKeyStop, { passive: true });
 flow.addEventListener('touchstart', flowKeyStop, { passive: true });
@@ -179,38 +179,39 @@ flow.addEventListener('pointerdown', flowKeyStop, { passive: true });
 let flowWRAF = 0;
 // style writes on every holder jank when done in one frame; chunk like buildFlow
 function applyFlowWidths(done) {
-  const pass = ++flowWPass;
-  const colW = flowWidthPx();
-  const kids = flowcol.children;
-  let i = 0;
+  const passId = ++flowWPass;
+  const colWidth = flowWidthPx();
+  const holders = flowColumn.children;
+  let idx = 0;
   const step = () => {
-    if (pass !== flowWPass) return;
-    const end = Math.min(kids.length, i + 250);
-    for (; i < end; i++) {
-      const holder = kids[i];
+    if (passId !== flowWPass) return;
+    const end = Math.min(holders.length, idx + 250);
+    for (; idx < end; idx++) {
+      const holder = holders[idx];
       if (!holder) return;
-      const d = rotatedDims(+holder.dataset.i);
-      holder.style.width = colW + 'px';
-      holder.style.height = Math.round(colW * d.h / d.w) + 'px';
+      const dims = rotatedDims(+holder.dataset.i);
+      holder.style.width = colWidth + 'px';
+      holder.style.height = Math.round(colWidth * dims.h / dims.w) + 'px';
     }
-    if (i < kids.length) { requestAnimationFrame(step); return; }
+    if (idx < holders.length) { requestAnimationFrame(step); return; }
     done && done();
   };
   step();
 }
 function redecodeVisible() {
-  flowcol.querySelectorAll('.flowholder[data-done]').forEach(holder => {
-    const i = +holder.dataset.i;
-    const want = flowTargetW(i, holder.clientWidth);
-    const rec = cvCache.get(i);
-    const cv = holder.querySelector('canvas');
-    const cur = rec ? rec.bmpW : (cv ? cv.width : 0);
-    if (!cur || cur < want * 0.7 || cur > want * 3) {
+  if (settings.layout !== 'flow' || !flowState.built) return;
+  flowColumn.querySelectorAll('.flowholder[data-done]').forEach(holder => {
+    const idx = +holder.dataset.i;
+    const wantedWidth = flowTargetW(idx, holder.clientWidth);
+    const cached = canvasCache.get(idx);
+    const canvas = holder.querySelector('canvas');
+    const currentWidth = cached ? cached.bitmapWidth : (canvas ? canvas.width : 0);
+    if (!currentWidth || currentWidth < wantedWidth * 0.7 || currentWidth > wantedWidth * 3) {
       delete holder.dataset.done;
       holder.replaceChildren();
       holder.dataset.done = '1';
       // let the observer retry on next pass if the decode fails
-      fillHolder(holder, i, () => { delete holder.dataset.done; });
+      fillHolder(holder, idx, () => { delete holder.dataset.done; });
     }
   });
 }
@@ -219,55 +220,55 @@ export function scheduleFlowWidths() {
   if (flowWRAF) return;
   flowWRAF = requestAnimationFrame(() => {
     flowWRAF = 0;
-    if (S.layout !== 'flow' || !flowState.built) return;
+    if (settings.layout !== 'flow' || !flowState.built) return;
     // anchor the page under the viewport top so relayout does not snap scroll
-    const i = V.idx, kid = flowcol.children[i];
-    const off = kid ? flow.scrollTop - kid.offsetTop : 0;
+    const idx = viewState.idx, holder = flowColumn.children[idx];
+    const scrollOff = holder ? flow.scrollTop - holder.offsetTop : 0;
     applyFlowWidths(() => {
-      if (kid && kid.isConnected) {
+      if (holder && holder.isConnected) {
         const max = flow.scrollHeight - flow.clientHeight;
         flow.scrollTop = Math.max(0, Math.min(max,
-          flowcol.children[i].offsetTop + off));
+          flowColumn.children[idx].offsetTop + scrollOff));
       }
-      clearTimeout(flowDecodeT);
-      flowDecodeT = setTimeout(redecodeVisible, 250);
+      clearTimeout(flowDecodeTimer);
+      flowDecodeTimer = setTimeout(redecodeVisible, 250);
     });
   });
 }
-export function flowZoomAt(z) {
-  V.zoom = Math.min(4, Math.max(0.3, z));
+export function flowZoomAt(zoom) {
+  viewState.zoom = Math.min(4, Math.max(0.3, zoom));
   zoomBadge();
   scheduleFlowWidths();
   savePos();
 }
-export function flowZoom(dy) { flowZoomAt(V.zoom * Math.exp(-dy * 0.0018)); }
+export function flowZoom(deltaY) { flowZoomAt(viewState.zoom * Math.exp(-deltaY * 0.0018)); }
 
 // a fling crosses pages faster than frames; savePos writes localStorage
 // twice per call, so persist at most every 400ms plus once at scroll end
-let flowSaveT = 0, flowSaveTimer = 0;
+let flowSaveAt = 0, flowSaveTimer = 0;
 function flowSavePos() {
   const now = performance.now();
-  if (now - flowSaveT >= 400) { flowSaveT = now; savePos(); return; }
+  if (now - flowSaveAt >= 400) { flowSaveAt = now; savePos(); return; }
   clearTimeout(flowSaveTimer);
-  flowSaveTimer = setTimeout(() => { flowSaveT = performance.now(); savePos(); },
-    400 - (now - flowSaveT));
+  flowSaveTimer = setTimeout(() => { flowSaveAt = performance.now(); savePos(); },
+    400 - (now - flowSaveAt));
 }
 
 flow.addEventListener('scroll', () => {
-  if (S.layout !== 'flow' || flowState.built !== pages.length) return;
-  const top = flow.scrollTop + flow.clientHeight / 3;
-  const kids = flowcol.children;
-  let lo = 0, hi = kids.length - 1, cur = 0;
-  while (lo <= hi) {
-    const mid = (lo + hi) >> 1;
-    if (kids[mid].offsetTop <= top) { cur = mid; lo = mid + 1; } else hi = mid - 1;
+  if (settings.layout !== 'flow' || flowState.built !== pages.length) return;
+  const probeY = flow.scrollTop + flow.clientHeight / 3;
+  const holders = flowColumn.children;
+  let low = 0, high = holders.length - 1, found = 0;
+  while (low <= high) {
+    const middle = (low + high) >> 1;
+    if (holders[middle].offsetTop <= probeY) { found = middle; low = middle + 1; } else high = middle - 1;
   }
-  if (cur !== V.idx) { V.idx = cur; pageLabel(); flowSavePos(); }
+  if (found !== viewState.idx) { viewState.idx = found; pageLabel(); flowSavePos(); }
 });
 
 export function resetFlow() {
   flowState.built = 0; flowBuildGen++; flowWPass++;
-  flowState.io && flowState.io.disconnect();
-  flowcol.replaceChildren();
+  flowState.observer && flowState.observer.disconnect();
+  flowColumn.replaceChildren();
   clearTimeout(flowSaveTimer);
 }

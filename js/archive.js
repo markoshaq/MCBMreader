@@ -14,26 +14,26 @@ export const ARCHIVE_EXT = /\.(cbz|cbr|cb7|cbt|zip|rar|7z|tar|pdf|epub)$/i;
 
 function comicInfoFromText(text) {
   try {
-    const doc = new DOMParser().parseFromString(text, 'application/xml');
-    const t = tag => { const el = doc.getElementsByTagName(tag)[0]; return el ? el.textContent.trim() : ''; };
+    const xmlDoc = new DOMParser().parseFromString(text, 'application/xml');
+    const tagText = tag => { const element = xmlDoc.getElementsByTagName(tag)[0]; return element ? element.textContent.trim() : ''; };
     const out = [];
-    const series = t('Series'), volume = t('Volume'), number = t('Number'), title = t('Title');
-    const vol = volume.replace(/^0+/, '');
+    const series = tagText('Series'), volume = tagText('Volume'), number = tagText('Number'), title = tagText('Title');
+    const volumeNum = volume.replace(/^0+/, '');
     if (series) out.push(series);
-    if (vol) out.push('v' + vol);   // '00' and '0' mean no volume, not v0
+    if (volumeNum) out.push('v' + volumeNum);   // '00' and '0' mean no volume, not v0
     if (number) out.push('#' + number);
     if (title) out.push(title);
     const rows = [];
-    for (const [k, label] of [['Series', 'Series'], ['Volume', 'Volume'], ['Number', 'Number'],
+    for (const [tag, label] of [['Series', 'Series'], ['Volume', 'Volume'], ['Number', 'Number'],
       ['Title', 'Title'], ['Writer', 'Writer'], ['Penciller', 'Art'], ['Inker', 'Inks'],
       ['Colorist', 'Colors'], ['Publisher', 'Publisher'], ['Year', 'Year'], ['Genre', 'Genre'],
       ['Manga', 'Manga'], ['Summary', 'Summary']]) {
-      const v = k === 'Volume' ? vol : t(k);
-      if (v) rows.push([label, v]);
+      const value = tag === 'Volume' ? volumeNum : tagText(tag);
+      if (value) rows.push([label, value]);
     }
-    const mv = t('Manga').toLowerCase();
+    const mangaValue = tagText('Manga').toLowerCase();
     return { title: out.join(' ') || null, rows,
-      dirHint: mv.startsWith('yes') ? 'rtl' : mv === 'no' ? 'ltr' : null };
+      dirHint: mangaValue.startsWith('yes') ? 'rtl' : mangaValue === 'no' ? 'ltr' : null };
   } catch { return null; }
 }
 
@@ -41,44 +41,44 @@ async function readComicInfo(blob) {
   try { return comicInfoFromText(await blob.text()); }
   catch { return null; }
 }
-const setInfo = (facade, ci) => {
-  if (!ci) return;
-  facade.comicTitle = ci.title;
-  facade.comicInfo = ci.rows;
-  facade.dirHint = ci.dirHint || null;
+const setInfo = (facade, info) => {
+  if (!info) return;
+  facade.comicTitle = info.title;
+  facade.comicInfo = info.rows;
+  facade.dirHint = info.dirHint || null;
 };
 
 // ---------- epub page order: spine order beats central-directory order ----------
 
-const dirName = p => p.includes('/') ? p.slice(0, p.lastIndexOf('/')) : '';
+const dirName = path => path.includes('/') ? path.slice(0, path.lastIndexOf('/')) : '';
 function epubPath(base, href) {
   href = (href || '').split('#')[0].split('?')[0];
   try { href = decodeURIComponent(href); } catch { }
-  const out = [];
+  const parts = [];
   for (const part of ((base ? base + '/' : '') + href).split('/')) {
     if (!part || part === '.') continue;
-    if (part === '..') out.pop(); else out.push(part);
+    if (part === '..') parts.pop(); else parts.push(part);
   }
-  return out.join('/');
+  return parts.join('/');
 }
 const localEls = (root, name) => {
   const out = [];
-  for (const el of root.getElementsByTagName('*')) if (el.localName === name) out.push(el);
+  for (const element of root.getElementsByTagName('*')) if (element.localName === name) out.push(element);
   return out;
 };
 const metaText = (root, name) => {
-  const el = localEls(root, name)[0];
-  return el ? el.textContent.trim() : '';
+  const element = localEls(root, name)[0];
+  return element ? element.textContent.trim() : '';
 };
 async function epubOrder(file, names) {
   try {
     const entries = await zipEntries(file);
-    const pos = new Map();
-    entries.forEach((e, i) => { if (!pos.has(e.name)) pos.set(e.name, i); });
-    const z = new ZipArchive(file, entries);
+    const entryIndex = new Map();
+    entries.forEach((entry, idx) => { if (!entryIndex.has(entry.name)) entryIndex.set(entry.name, idx); });
+    const zip = new ZipArchive(file, entries);
     const read = async name => {
-      const i = pos.get(name);
-      return i == null ? '' : await z.blob(i).then(b => b.text());
+      const idx = entryIndex.get(name);
+      return idx == null ? '' : await zip.blob(idx).then(blob => blob.text());
     };
     if ((await read('mimetype')).trim() !== 'application/epub+zip') return null;
     const container = new DOMParser().parseFromString(await read('META-INF/container.xml'), 'application/xml');
@@ -88,38 +88,38 @@ async function epubOrder(file, names) {
     const opf = new DOMParser().parseFromString(await read(opfPath), 'application/xml');
     const opfDir = dirName(opfPath);
     const manifest = new Map();
-    for (const it of localEls(opf, 'item')) {
-      const id = it.getAttribute('id'), href = it.getAttribute('href');
+    for (const item of localEls(opf, 'item')) {
+      const id = item.getAttribute('id'), href = item.getAttribute('href');
       if (id && href) manifest.set(id, {
         path: epubPath(opfDir, href),
-        type: it.getAttribute('media-type') || '',
+        type: item.getAttribute('media-type') || '',
       });
     }
-    const imgPos = new Map();
-    names.forEach((n, i) => { if (!imgPos.has(n)) imgPos.set(n, i); });
+    const imgIndex = new Map();
+    names.forEach((name, idx) => { if (!imgIndex.has(name)) imgIndex.set(name, idx); });
     const order = [], used = new Set();
     const addPath = path => {
-      const i = imgPos.get(path);
-      if (i != null && !used.has(i)) { used.add(i); order.push(i); }
+      const idx = imgIndex.get(path);
+      if (idx != null && !used.has(idx)) { used.add(idx); order.push(idx); }
     };
     const spine = localEls(opf, 'spine')[0];
     if (!spine) return null;
-    for (const ref of localEls(spine, 'itemref')) {
-      if ((ref.getAttribute('linear') || 'yes').toLowerCase() === 'no') continue;
-      const it = manifest.get(ref.getAttribute('idref'));
-      if (!it) continue;
-      const ext = extOf(it.path);
-      if (it.type.startsWith('image/') || IMG_EXTS.has(ext)) { addPath(it.path); continue; }
-      if (!/html|xml/.test(it.type) && !/\.x?html?$/.test(ext)) continue;
-      const text = await read(it.path);
+    for (const itemRef of localEls(spine, 'itemref')) {
+      if ((itemRef.getAttribute('linear') || 'yes').toLowerCase() === 'no') continue;
+      const item = manifest.get(itemRef.getAttribute('idref'));
+      if (!item) continue;
+      const ext = extOf(item.path);
+      if (item.type.startsWith('image/') || IMG_EXTS.has(ext)) { addPath(item.path); continue; }
+      if (!/html|xml/.test(item.type) && !/\.x?html?$/.test(ext)) continue;
+      const text = await read(item.path);
       if (!text) continue;
-      const doc = new DOMParser().parseFromString(text, 'text/html');
-      const dir = dirName(it.path);
-      for (const im of doc.querySelectorAll('img[src], image')) {
-        const href = im.localName === 'img' ? im.getAttribute('src') :
-          im.getAttribute('href') || im.getAttribute('xlink:href') ||
-          (im.getAttributeNS ? im.getAttributeNS('http://www.w3.org/1999/xlink', 'href') : '');
-        if (href) addPath(epubPath(dir, href));
+      const htmlDoc = new DOMParser().parseFromString(text, 'text/html');
+      const directory = dirName(item.path);
+      for (const imgEl of htmlDoc.querySelectorAll('img[src], image')) {
+        const href = imgEl.localName === 'img' ? imgEl.getAttribute('src') :
+          imgEl.getAttribute('href') || imgEl.getAttribute('xlink:href') ||
+          (imgEl.getAttributeNS ? imgEl.getAttributeNS('http://www.w3.org/1999/xlink', 'href') : '');
+        if (href) addPath(epubPath(directory, href));
       }
     }
     if (!order.length) return null;
@@ -127,20 +127,20 @@ async function epubOrder(file, names) {
     const rows = [];
     if (title) rows.push(['Title', title]);
     if (creator) rows.push(['Creator', creator]);
-    const ppd = (spine.getAttribute('page-progression-direction') || '').toLowerCase();
+    const progression = (spine.getAttribute('page-progression-direction') || '').toLowerCase();
     return { order, title: title || null, rows,
-      dirHint: ppd === 'rtl' ? 'rtl' : ppd === 'ltr' ? 'ltr' : null };
+      dirHint: progression === 'rtl' ? 'rtl' : progression === 'ltr' ? 'ltr' : null };
   } catch { return null; }
 }
 function reorderFacade(base, order, meta) {
   const out = {
-    names: order.map(i => base.names[i]),
-    getBlob: i => base.getBlob(order[i]),
+    names: order.map(idx => base.names[idx]),
+    getBlob: idx => base.getBlob(order[idx]),
     close: base.close,
-    head: base.head ? (i, n) => base.head(order[i], n) : null,
-    decodeBitmap: base.decodeBitmap ? (i, o) => base.decodeBitmap(order[i], o) : null,
+    head: base.head ? (idx, limit) => base.head(order[idx], limit) : null,
+    decodeBitmap: base.decodeBitmap ? (idx, options) => base.decodeBitmap(order[idx], options) : null,
   };
-  for (const k of ['comicTitle', 'comicInfo', 'dirHint', 'indexConcurrency']) if (base[k]) out[k] = base[k];
+  for (const key of ['comicTitle', 'comicInfo', 'dirHint', 'indexConcurrency']) if (base[key]) out[key] = base[key];
   if (meta.title) out.comicTitle = meta.title;
   if (meta.rows.length) out.comicInfo = meta.rows;
   if (meta.dirHint) out.dirHint = meta.dirHint;
@@ -151,135 +151,134 @@ function reorderFacade(base, order, meta) {
 
 export async function imageSize(blob) {
   const head = new Uint8Array(await blob.slice(0, 262144).arrayBuffer());
-  const dv = new DataView(head.buffer, head.byteOffset, head.byteLength);
-  const be16 = o => dv.getUint16(o), be32 = o => dv.getUint32(o);
-  const le16 = o => dv.getUint16(o, true), le32 = o => dv.getUint32(o, true);
+  const dataView = new DataView(head.buffer, head.byteOffset, head.byteLength);
+  const readBE16 = offset => dataView.getUint16(offset), readBE32 = offset => dataView.getUint32(offset);
+  const readLE16 = offset => dataView.getUint16(offset, true), readLE32 = offset => dataView.getUint32(offset, true);
   if (head.length < 32) return null;
-  if (be32(0) === 0x89504e47) return { w: be32(16), h: be32(20) };                  // png
-  if (be32(0) === 0x47494638) return { w: le16(6), h: le16(8) };                  // gif
-  if (be16(0) === 0x424d) return { w: le32(18), h: Math.abs(dv.getInt32(22, true)) }; // bmp
-  if (be32(0) === 0x52494646 && be32(8) === 0x57454250) {                          // webp
-    const c = be32(12);
-    if (c === 0x56503820) return { w: le16(26) & 0x3fff, h: le16(28) & 0x3fff };
-    if (c === 0x5650384c) {
-      const b = head;
-      return { w: 1 + (((b[22] & 0x3f) << 8) | b[21]),
-               h: 1 + (((b[24] & 0xf) << 10) | (b[23] << 2) | ((b[22] & 0xc0) >> 6)) };
+  if (readBE32(0) === 0x89504e47) return { w: readBE32(16), h: readBE32(20) };                  // png
+  if (readBE32(0) === 0x47494638) return { w: readLE16(6), h: readLE16(8) };                  // gif
+  if (readBE16(0) === 0x424d) return { w: readLE32(18), h: Math.abs(dataView.getInt32(22, true)) }; // bmp
+  if (readBE32(0) === 0x52494646 && readBE32(8) === 0x57454250) {                          // webp
+    const chunkType = readBE32(12);
+    if (chunkType === 0x56503820) return { w: readLE16(26) & 0x3fff, h: readLE16(28) & 0x3fff };
+    if (chunkType === 0x5650384c) {
+      return { w: 1 + (((head[22] & 0x3f) << 8) | head[21]),
+               h: 1 + (((head[24] & 0xf) << 10) | (head[23] << 2) | ((head[22] & 0xc0) >> 6)) };
     }
-    if (c === 0x56503858) return {
+    if (chunkType === 0x56503858) return {
       w: 1 + (head[24] | head[25] << 8 | head[26] << 16),
       h: 1 + (head[27] | head[28] << 8 | head[29] << 16) };
   }
-  if (be16(0) === 0xffd8) {                                                        // jpeg
-    let o = 2, exif = 1;
-    const exifOrientation = pos => {
+  if (readBE16(0) === 0xffd8) {                                                        // jpeg
+    let offset = 2, orientation = 1;
+    const exifOrientation = exifOffset => {
       try {
-        if (be32(pos) !== 0x45786966 || head[pos + 4] || head[pos + 5]) return 1;
-        const t = pos + 6;
-        if (t + 8 > head.length) return 1;
-        const le = head[t] === 0x49;
-        if (!(le || head[t] === 0x4d) || dv.getUint16(t + 2, le) !== 42) return 1;
-        const ifd = t + dv.getUint32(t + 4, le);
-        if (ifd + 2 > head.length) return 1;
-        const n = dv.getUint16(ifd, le);
-        for (let j = 0; j < n; j++) {
-          const en = ifd + 2 + j * 12;
-          if (en + 12 > head.length) break;
-          if (dv.getUint16(en, le) === 274 && dv.getUint16(en + 2, le) === 3 &&
-              dv.getUint32(en + 4, le) >= 1) {
-            const v = dv.getUint16(en + 8, le);
-            return v >= 1 && v <= 8 ? v : 1;
+        if (readBE32(exifOffset) !== 0x45786966 || head[exifOffset + 4] || head[exifOffset + 5]) return 1;
+        const tiffPos = exifOffset + 6;
+        if (tiffPos + 8 > head.length) return 1;
+        const littleEndian = head[tiffPos] === 0x49;
+        if (!(littleEndian || head[tiffPos] === 0x4d) || dataView.getUint16(tiffPos + 2, littleEndian) !== 42) return 1;
+        const ifdPos = tiffPos + dataView.getUint32(tiffPos + 4, littleEndian);
+        if (ifdPos + 2 > head.length) return 1;
+        const count = dataView.getUint16(ifdPos, littleEndian);
+        for (let idx = 0; idx < count; idx++) {
+          const entryPos = ifdPos + 2 + idx * 12;
+          if (entryPos + 12 > head.length) break;
+          if (dataView.getUint16(entryPos, littleEndian) === 274 && dataView.getUint16(entryPos + 2, littleEndian) === 3 &&
+              dataView.getUint32(entryPos + 4, littleEndian) >= 1) {
+            const value = dataView.getUint16(entryPos + 8, littleEndian);
+            return value >= 1 && value <= 8 ? value : 1;
           }
         }
       } catch { }
       return 1;
     };
-    let sof = null;
-    while (o + 9 < head.length) {
-      if (head[o] !== 0xff) { o++; continue; }
-      while (o + 1 < head.length && head[o + 1] === 0xff) o++;
-      const m = head[o + 1];
-      if (m === 0xda) break;
-      if (m === 0xd8 || m === 0x01 || (m >= 0xd0 && m <= 0xd7)) { o += 2; continue; }
-      const len = be16(o + 2);
-      if (len < 2 || o + 2 + len > head.length) break;
-      if (m === 0xe1 && len >= 8 && be32(o + 4) === 0x45786966 &&
-          !head[o + 8] && !head[o + 9]) exif = exifOrientation(o + 4);
-      if (m >= 0xc0 && m <= 0xcf && m !== 0xc4 && m !== 0xc8 && m !== 0xcc && len >= 7 && !sof)
-        sof = { w: be16(o + 7), h: be16(o + 5) };
-      o += 2 + len;
+    let frame = null;
+    while (offset + 9 < head.length) {
+      if (head[offset] !== 0xff) { offset++; continue; }
+      while (offset + 1 < head.length && head[offset + 1] === 0xff) offset++;
+      const marker = head[offset + 1];
+      if (marker === 0xda) break;
+      if (marker === 0xd8 || marker === 0x01 || (marker >= 0xd0 && marker <= 0xd7)) { offset += 2; continue; }
+      const segLen = readBE16(offset + 2);
+      if (segLen < 2 || offset + 2 + segLen > head.length) break;
+      if (marker === 0xe1 && segLen >= 8 && readBE32(offset + 4) === 0x45786966 &&
+          !head[offset + 8] && !head[offset + 9]) orientation = exifOrientation(offset + 4);
+      if (marker >= 0xc0 && marker <= 0xcf && marker !== 0xc4 && marker !== 0xc8 && marker !== 0xcc && segLen >= 7 && !frame)
+        frame = { w: readBE16(offset + 7), h: readBE16(offset + 5) };
+      offset += 2 + segLen;
     }
-    if (sof) {
-      let { w, h } = sof;
-      if (exif >= 5 && exif <= 8) [w, h] = [h, w];
-      return { w, h, exif };
+    if (frame) {
+      let { w: width, h: height } = frame;
+      if (orientation >= 5 && orientation <= 8) [width, height] = [height, width];
+      return { w: width, h: height, exif: orientation };
     }
   }
-  const av = isobmffDims(head, dv);
-  if (av) return av;
-  const tf = tiffDims(head, dv);
-  if (tf) return tf;
+  const isoDims = isobmffDims(head, dataView);
+  if (isoDims) return isoDims;
+  const tiff = tiffDims(head, dataView);
+  if (tiff) return tiff;
   return null;  // oddballs: caller falls back to a full decode
 }
 
 // ISOBMFF (avif, heic): meta > iprp > ipco > ispe carries the stored pixel
 // dims, so avif pages do not need a full decode just to measure them
-function isobmffDims(head, dv) {
-  if (head.length < 16 || dv.getUint32(4) !== 0x66747970) return null;   // 'ftyp'
-  const be32 = o => dv.getUint32(o);
-  let best = null;
-  const walk = (s, e, fn) => {
-    let o = s;
-    while (o + 8 <= e) {
-      let size = be32(o), hdr = 8;
-      if (size === 1) { if (o + 16 > e) return; size = Number(dv.getBigUint64(o + 8)); hdr = 16; }
-      else if (size === 0) size = e - o;
-      if (size < hdr || o + size > e) return;
-      fn(be32(o + 4), o + hdr, o + size);
-      o += size;
+function isobmffDims(head, dataView) {
+  if (head.length < 16 || dataView.getUint32(4) !== 0x66747970) return null;   // 'ftyp'
+  const readBE32 = offset => dataView.getUint32(offset);
+  let largestDims = null;
+  const walk = (start, end, visitBox) => {
+    let offset = start;
+    while (offset + 8 <= end) {
+      let size = readBE32(offset), headerLen = 8;
+      if (size === 1) { if (offset + 16 > end) return; size = Number(dataView.getBigUint64(offset + 8)); headerLen = 16; }
+      else if (size === 0) size = end - offset;
+      if (size < headerLen || offset + size > end) return;
+      visitBox(readBE32(offset + 4), offset + headerLen, offset + size);
+      offset += size;
     }
   };
-  const ispe = (s, e) => {
-    if (e - s < 12) return;
-    const w = be32(s + 4), h = be32(s + 8);
-    if (w > 0 && h > 0 && w < 100000 && h < 100000 && (!best || w * h > best.w * best.h))
-      best = { w, h };
+  const ispeBox = (boxType, contentStart, contentEnd) => {
+    if (contentEnd - contentStart < 12) return;
+    const width = readBE32(contentStart + 4), height = readBE32(contentStart + 8);
+    if (width > 0 && height > 0 && width < 100000 && height < 100000 && (!largestDims || width * height > largestDims.w * largestDims.h))
+      largestDims = { w: width, h: height };
   };
-  walk(0, head.length, (t, s, e) => {
-    if (t !== 0x6d657461) return;                    // 'meta' is a FullBox
-    walk(s + 4, e, (t2, s2, e2) => {
-      if (t2 !== 0x69707270) return;                // 'iprp'
-      walk(s2, e2, (t3, s3, e3) => {
-        if (t3 === 0x6970636f) walk(s3, e3, ispe);  // 'ipco'
+  walk(0, head.length, (boxType, contentStart, contentEnd) => {
+    if (boxType !== 0x6d657461) return;                    // 'meta' is a FullBox
+    walk(contentStart + 4, contentEnd, (innerType, innerStart, innerEnd) => {
+      if (innerType !== 0x69707270) return;                // 'iprp'
+      walk(innerStart, innerEnd, (deepType, deepStart, deepEnd) => {
+        if (deepType === 0x6970636f) walk(deepStart, deepEnd, ispeBox);  // 'ipco'
       });
     });
   });
-  return best;
+  return largestDims;
 }
 
 // TIFF: II*/MM* magic, then the IFD's ImageWidth (256) / ImageLength (257)
 // entries; single SHORT or LONG values only, anything else falls through
-function tiffDims(head, dv) {
-  const little = head[0] === 0x49 && head[1] === 0x49;   // 'II'
-  if (!(little || (head[0] === 0x4d && head[1] === 0x4d))) return null;  // 'MM'
-  if (head.length < 8 || dv.getUint16(2, little) !== 42) return null;
-  const ifd = dv.getUint32(4, little);
-  if (ifd + 2 > head.length) return null;
-  const n = dv.getUint16(ifd, little);
-  let w = 0, h = 0;
-  for (let j = 0; j < n && j < 512; j++) {
-    const en = ifd + 2 + j * 12;
-    if (en + 12 > head.length) break;
-    if (dv.getUint32(en + 4, little) !== 1) continue;    // single value only
-    const type = dv.getUint16(en + 2, little);
-    const v = type === 3 ? dv.getUint16(en + 8, little)
-      : type === 4 ? dv.getUint32(en + 8, little) : 0;
-    if (!v) continue;
-    if (dv.getUint16(en, little) === 256) w = v;
-    else if (dv.getUint16(en, little) === 257) h = v;
-    if (w && h) break;
+function tiffDims(head, dataView) {
+  const littleEndian = head[0] === 0x49 && head[1] === 0x49;   // 'II'
+  if (!(littleEndian || (head[0] === 0x4d && head[1] === 0x4d))) return null;  // 'MM'
+  if (head.length < 8 || dataView.getUint16(2, littleEndian) !== 42) return null;
+  const ifdPos = dataView.getUint32(4, littleEndian);
+  if (ifdPos + 2 > head.length) return null;
+  const count = dataView.getUint16(ifdPos, littleEndian);
+  let width = 0, height = 0;
+  for (let idx = 0; idx < count && idx < 512; idx++) {
+    const entryPos = ifdPos + 2 + idx * 12;
+    if (entryPos + 12 > head.length) break;
+    if (dataView.getUint32(entryPos + 4, littleEndian) !== 1) continue;    // single value only
+    const type = dataView.getUint16(entryPos + 2, littleEndian);
+    const value = type === 3 ? dataView.getUint16(entryPos + 8, littleEndian)
+      : type === 4 ? dataView.getUint32(entryPos + 8, littleEndian) : 0;
+    if (!value) continue;
+    if (dataView.getUint16(entryPos, littleEndian) === 256) width = value;
+    else if (dataView.getUint16(entryPos, littleEndian) === 257) height = value;
+    if (width && height) break;
   }
-  return w > 0 && h > 0 ? { w, h } : null;
+  return width > 0 && height > 0 ? { w: width, h: height } : null;
 }
 
 // ---------- zip: a module worker owns the file so inflate and ZipCrypto
@@ -287,105 +286,105 @@ function tiffDims(head, dv) {
 
 class ZipWorker {
   constructor() {
-    this.w = new Worker('js/zipworker.js', { type: 'module' });
-    this.seq = 0;
+    this.worker = new Worker('js/zipworker.js', { type: 'module' });
+    this.nextId = 0;
     this.pending = new Map();
-    this.openRes = this.openRej = null;
-    this.w.onmessage = ({ data: m }) => this.recv(m);
-    this.w.onerror = () => this.fail(new Error('Zip worker failed'));
+    this.openResolve = this.openReject = null;
+    this.worker.onmessage = ({ data: message }) => this.recv(message);
+    this.worker.onerror = () => this.fail(new Error('Zip worker failed'));
   }
-  fail(e) {
-    for (const p of this.pending.values()) p.rej(e);
+  fail(error) {
+    for (const request of this.pending.values()) request.reject(error);
     this.pending.clear();
-    if (this.openRej) { const rej = this.openRej; this.openRes = null; this.openRej = null; rej(e); }
+    if (this.openReject) { const reject = this.openReject; this.openResolve = null; this.openReject = null; reject(error); }
   }
-  recv(m) {
-    if (m.type === 'ready') {
-      if (this.openRes) { const res = this.openRes; this.openRes = null; this.openRej = null; res(m); }
-    } else if (m.type === 'password') {
-      if (this.openRej) { const rej = this.openRej; this.openRes = null; this.openRej = null; rej(Object.assign(new Error('NEED_PASSWORD'), { needPassword: true })); }
-    } else if (m.type === 'data') {
-      const p = this.pending.get(m.id);
-      if (p) { this.pending.delete(m.id); p.res(m.blob || new Blob([m.buf])); }
-    } else if (m.type === 'bitmap') {
-      const p = this.pending.get(m.id);
-      if (p) { this.pending.delete(m.id); p.res(m.bitmap); }
-    } else if (m.type === 'error') {
-      if (m.id == null) { this.fail(new Error(m.message)); return; }
-      const p = this.pending.get(m.id);
-      if (p) {
-        this.pending.delete(m.id);
-        p.rej(Object.assign(new Error(m.message), {
-          workerUnsupported: !!m.unsupported, workerCapability: !!m.capability,
+  recv(message) {
+    if (message.type === 'ready') {
+      if (this.openResolve) { const resolve = this.openResolve; this.openResolve = null; this.openReject = null; resolve(message); }
+    } else if (message.type === 'password') {
+      if (this.openReject) { const reject = this.openReject; this.openResolve = null; this.openReject = null; reject(Object.assign(new Error('NEED_PASSWORD'), { needPassword: true })); }
+    } else if (message.type === 'data') {
+      const request = this.pending.get(message.requestId);
+      if (request) { this.pending.delete(message.requestId); request.resolve(message.blob || new Blob([message.buffer])); }
+    } else if (message.type === 'bitmap') {
+      const request = this.pending.get(message.requestId);
+      if (request) { this.pending.delete(message.requestId); request.resolve(message.bitmap); }
+    } else if (message.type === 'error') {
+      if (message.requestId == null) { this.fail(new Error(message.message)); return; }
+      const request = this.pending.get(message.requestId);
+      if (request) {
+        this.pending.delete(message.requestId);
+        request.reject(Object.assign(new Error(message.message), {
+          workerUnsupported: !!message.unsupported, workerCapability: !!message.capability,
         }));
       }
     }
   }
   open(file) {
-    return new Promise((res, rej) => {
-      this.openRes = res; this.openRej = rej;
-      this.w.postMessage({ type: 'open', file });
+    return new Promise((resolve, reject) => {
+      this.openResolve = resolve; this.openReject = reject;
+      this.worker.postMessage({ type: 'open', file });
     });
   }
-  password(pw) {
-    return new Promise((res, rej) => {
-      this.openRes = res; this.openRej = rej;
-      this.w.postMessage({ type: 'password', pw });
+  password(password) {
+    return new Promise((resolve, reject) => {
+      this.openResolve = resolve; this.openReject = reject;
+      this.worker.postMessage({ type: 'password', password });
     });
   }
-  call(msg) {
-    return new Promise((res, rej) => {
-      const id = ++this.seq;
-      this.pending.set(id, { res, rej });
-      this.w.postMessage({ ...msg, id });
+  call(message) {
+    return new Promise((resolve, reject) => {
+      const requestId = ++this.nextId;
+      this.pending.set(requestId, { resolve, reject });
+      this.worker.postMessage({ ...message, requestId });
     });
   }
-  head(i, n) { return this.call({ type: 'head', i, n }); }
-  blob(i) { return this.call({ type: 'blob', i }); }
-  bitmap(i, o) { return this.call({ type: 'bitmap', i, ...o }); }
+  head(idx, limit) { return this.call({ type: 'head', index: idx, limit }); }
+  blob(idx) { return this.call({ type: 'blob', index: idx }); }
+  bitmap(idx, options) { return this.call({ type: 'bitmap', index: idx, ...options }); }
   close() {
     this.fail(new Error('Archive closed'));
-    this.w.terminate();
+    this.worker.terminate();
   }
 }
 
 async function openZip(file) {
-  const zw = new ZipWorker();
+  const worker = new ZipWorker();
   let ready;
   try {
-    ready = await zw.open(file);
-  } catch (e) {
-    if (!e.needPassword) { zw.close(); throw e; }
-    let wrong = false;
+    ready = await worker.open(file);
+  } catch (error) {
+    if (!error.needPassword) { worker.close(); throw error; }
+    let badPassword = false;
     for (;;) {
-      const pw = await ask({
+      const password = await ask({
         title: 'Password protected',
-        hint: wrong ? 'Wrong password. Try again' : 'This archive needs a password',
+        hint: badPassword ? 'Wrong password. Try again' : 'This archive needs a password',
         type: 'password', ok: 'Unlock',
       });
-      if (pw == null) { zw.close(); throw new Error('Password required'); }
-      try { ready = await zw.password(pw); break; }
-      catch (e2) {
-        if (!/wrong password/i.test(e2.message)) { zw.close(); throw e2; }
-        wrong = true;
+      if (password == null) { worker.close(); throw new Error('Password required'); }
+      try { ready = await worker.password(password); break; }
+      catch (passwordError) {
+        if (!/wrong password/i.test(passwordError.message)) { worker.close(); throw passwordError; }
+        badPassword = true;
       }
     }
   }
-  const facade = makeFacade(ready.names, i => zw.blob(i), () => zw.close(),
-    (i, n) => zw.head(i, n));
+  const facade = makeFacade(ready.names, idx => worker.blob(idx), () => worker.close(),
+    (idx, limit) => worker.head(idx, limit));
   let bitmapOk = true;
-  facade.decodeBitmap = async (i, o) => {
+  facade.decodeBitmap = async (idx, options) => {
     if (!bitmapOk) throw Object.assign(new Error('Worker bitmap decode unsupported'), { workerUnsupported: true });
-    try { return await zw.bitmap(i, o); }
-    catch (e) {
-      if (e.workerCapability) bitmapOk = false;
-      throw e;
+    try { return await worker.bitmap(idx, options); }
+    catch (error) {
+      if (error.workerCapability) bitmapOk = false;
+      throw error;
     }
   };
   facade.indexConcurrency = 4;
   if (ready.infoText) setInfo(facade, comicInfoFromText(ready.infoText));
-  const ep = /\.epub$/i.test(file.name || '') ? await epubOrder(file, facade.names) : null;
-  return ep ? reorderFacade(facade, ep.order, ep) : facade;
+  const epub = /\.epub$/i.test(file.name || '') ? await epubOrder(file, facade.names) : null;
+  return epub ? reorderFacade(facade, epub.order, epub) : facade;
 }
 
 // ---------- rar/7z/tar via libarchive.js wasm (lazy, runs in a worker) ----------
@@ -394,57 +393,57 @@ class RarArchive {
   constructor(reader, items) {
     this.reader = reader;
     this.items = items;
-    this.names = items.map(it => it.name);
+    this.names = items.map(item => item.name);
     this.closed = false;
     this.closeRejects = new Set();
   }
-  async blob(i) {
+  async blob(idx) {
     if (this.closed) throw new Error('Archive closed');
-    let rejectClose = null;
-    const closing = new Promise((_, rej) => { rejectClose = rej; });
-    this.closeRejects.add(rejectClose);
-    try { return await Promise.race([this.items[i].cf.extract(), closing]); }
-    finally { this.closeRejects.delete(rejectClose); }
+    let rejectPending = null;
+    const closing = new Promise((_, reject) => { rejectPending = reject; });
+    this.closeRejects.add(rejectPending);
+    try { return await Promise.race([this.items[idx].contentFile.extract(), closing]); }
+    finally { this.closeRejects.delete(rejectPending); }
   }
   close() {
     if (this.closed) return;
     this.closed = true;
-    for (const rej of this.closeRejects) rej(new Error('Archive closed'));
+    for (const reject of this.closeRejects) reject(new Error('Archive closed'));
     this.closeRejects.clear();
-    const p = this.reader.close();
-    if (p && p.catch) p.catch(() => { });
+    const result = this.reader.close();
+    if (result && result.catch) result.catch(() => { });
   }
 }
 
 let _libarchive = null;
 async function openRar(file) {
   if (!_libarchive) {
-    const p = (async () => {
+    const loading = (async () => {
       const { Archive } = await import(LIBARCHIVE_URL);
       Archive.init();
       return Archive;
     })();
-    _libarchive = p;
+    _libarchive = loading;
     // a cached rejection would fail every later archive until reload
-    p.catch(() => { if (_libarchive === p) _libarchive = null; });
+    loading.catch(() => { if (_libarchive === loading) _libarchive = null; });
   }
   const Archive = await _libarchive;
   const reader = await Archive.open(file);
   try {
     if (await reader.hasEncryptedData())
       throw new Error('Encrypted rar and 7z archives are not supported');
-    const all = (await reader.getFilesArray())
-      .map(it => ({ name: (it.path + it.file.name).replace(/\\/g, '/'), cf: it.file }));
-    const info = all.find(it => /(^|\/)comicinfo\.xml$/i.test(it.name));
-    const items = all
-      .filter(it => !isJunk(it.name) && !isUnsafe(it.name) && IMG_EXTS.has(extOf(it.name)))
+    const files = (await reader.getFilesArray())
+      .map(item => ({ name: (item.path + item.file.name).replace(/\\/g, '/'), contentFile: item.file }));
+    const infoItem = files.find(item => /(^|\/)comicinfo\.xml$/i.test(item.name));
+    const items = files
+      .filter(item => !isJunk(item.name) && !isUnsafe(item.name) && IMG_EXTS.has(extOf(item.name)))
       .sort((a, b) => natcmp(a.name, b.name));
-    const arc = new RarArchive(reader, items);
-    if (info) arc.info = info.cf;
-    return arc;
-  } catch (e) {
+    const archive = new RarArchive(reader, items);
+    if (infoItem) archive.info = infoItem.contentFile;
+    return archive;
+  } catch (error) {
     reader.close().catch(() => { });
-    throw e;
+    throw error;
   }
 }
 
@@ -453,27 +452,27 @@ async function openRar(file) {
 
 export async function openArchive(file) {
   if (!file.size) throw new Error('Not a supported comic archive');
-  const head = new Uint8Array(await file.slice(0, 8).arrayBuffer());
-  if (head[0] === 0x50 && head[1] === 0x4b) {              // PK
+  const headBytes = new Uint8Array(await file.slice(0, 8).arrayBuffer());
+  if (headBytes[0] === 0x50 && headBytes[1] === 0x4b) {              // PK
     return await openZip(file);
-  } else if (head[0] === 0x25 && head[1] === 0x50 && head[2] === 0x44 && head[3] === 0x46) { // %PDF
-    const arc = await openPdf(file);
-    if (!arc.names.length) { arc.close(); throw new Error('No pages in this PDF'); }
-    return arc;
+  } else if (headBytes[0] === 0x25 && headBytes[1] === 0x50 && headBytes[2] === 0x44 && headBytes[3] === 0x46) { // %PDF
+    const archive = await openPdf(file);
+    if (!archive.names.length) { archive.close(); throw new Error('No pages in this PDF'); }
+    return archive;
   }
   // rar, 7z, tar and friends: libarchive sniffs the real format itself
-  let r;
-  try { r = await openRar(file); }
-  catch (e) {
+  let rar;
+  try { rar = await openRar(file); }
+  catch (error) {
     // encryption errors are user-facing; anything else means the file
     // was never a rar/7z/tar to begin with
-    throw /password|unlock|encrypted rar/i.test(e.message)
-      ? e : new Error('Not a supported comic archive');
+    throw /password|unlock|encrypted rar/i.test(error.message)
+      ? error : new Error('Not a supported comic archive');
   }
-  if (!r.names.length) { r.close(); throw new Error('No images found in archive'); }
-  const facade = makeFacade(r.names, i => r.blob(i), () => r.close());
+  if (!rar.names.length) { rar.close(); throw new Error('No images found in archive'); }
+  const facade = makeFacade(rar.names, idx => rar.blob(idx), () => rar.close());
   facade.indexConcurrency = 2;
-  if (r.info) setInfo(facade, await r.info.extract().then(readComicInfo).catch(() => null));
+  if (rar.info) setInfo(facade, await rar.info.extract().then(readComicInfo).catch(() => null));
   return facade;
 }
 
@@ -483,17 +482,17 @@ let _pdfjs = null;
 const PDF_MAX_SCALE = 8;
 async function openPdf(file) {
   if (!_pdfjs) {
-    const p = (async () => {
+    const loading = (async () => {
       const lib = await import(PDFJS_URL);
       lib.GlobalWorkerOptions.workerSrc = PDFWORKER_URL;
       return lib;
     })();
-    _pdfjs = p;
-    p.catch(() => { if (_pdfjs === p) _pdfjs = null; });
+    _pdfjs = loading;
+    loading.catch(() => { if (_pdfjs === loading) _pdfjs = null; });
   }
   const lib = await _pdfjs;
   const url = URL.createObjectURL(file);
-  let doc, pwCancel = false;
+  let pdfDoc, passwordCancelled = false;
   try {
     const task = lib.getDocument({
       url,
@@ -502,116 +501,116 @@ async function openPdf(file) {
       standardFontDataUrl: PDFRES_URL + 'standard_fonts/',
     });
     task.onPassword = (update, reason) => {
-      const wrong = lib.PasswordResponses && reason === lib.PasswordResponses.INCORRECT_PASSWORD;
+      const badPassword = lib.PasswordResponses && reason === lib.PasswordResponses.INCORRECT_PASSWORD;
       ask({
         title: 'Password protected',
-        hint: wrong ? 'Wrong password. Try again' : 'This PDF needs a password',
+        hint: badPassword ? 'Wrong password. Try again' : 'This PDF needs a password',
         type: 'password', ok: 'Unlock',
-      }).then(pw => {
-        if (pw == null) { pwCancel = true; task.destroy().catch(() => { }); }
-        else update(pw);
+      }).then(password => {
+        if (password == null) { passwordCancelled = true; task.destroy().catch(() => { }); }
+        else update(password);
       });
     };
-    doc = await task.promise;
-  } catch (e) {
+    pdfDoc = await task.promise;
+  } catch (error) {
     URL.revokeObjectURL(url);
-    throw pwCancel ? new Error('Password required') : e;
+    throw passwordCancelled ? new Error('Password required') : error;
   }
-  const names = Array.from({ length: doc.numPages }, (_, i) => `page ${i + 1}`);
+  const names = Array.from({ length: pdfDoc.numPages }, (_, idx) => `page ${idx + 1}`);
   const comicInfo = [];
   try {
-    const { info } = await doc.getMetadata();
-    for (const [k, label] of [['Title', 'Title'], ['Author', 'Author'], ['Subject', 'Subject']]) {
-      const v = info && typeof info[k] === 'string' ? info[k].trim() : '';
-      if (v) comicInfo.push([label, v]);
+    const { info } = await pdfDoc.getMetadata();
+    for (const [key, label] of [['Title', 'Title'], ['Author', 'Author'], ['Subject', 'Subject']]) {
+      const value = info && typeof info[key] === 'string' ? info[key].trim() : '';
+      if (value) comicInfo.push([label, value]);
     }
   } catch { }
   const dimsCache = new Map();
   // Page proxies pin worker-side resources, so keep a small LRU and destroy
   // evicted pages; a page with a render or measure in flight is never evicted
   const pageCache = new Map(), inflight = new Set(), PAGE_CACHE_CAP = 16;
-  const getPage = i => {
-    let p = pageCache.get(i);
-    if (p) { pageCache.delete(i); pageCache.set(i, p); return p; }
-    p = doc.getPage(i + 1);
-    pageCache.set(i, p);
-    for (const k of pageCache.keys()) {
+  const getPage = idx => {
+    let pageProxy = pageCache.get(idx);
+    if (pageProxy) { pageCache.delete(idx); pageCache.set(idx, pageProxy); return pageProxy; }
+    pageProxy = pdfDoc.getPage(idx + 1);
+    pageCache.set(idx, pageProxy);
+    for (const key of pageCache.keys()) {
       if (pageCache.size <= PAGE_CACHE_CAP) break;
-      if (k === i || inflight.has(k)) continue;
-      const old = pageCache.get(k);
-      pageCache.delete(k);
-      old.then(pg => pg.destroy && pg.destroy()).catch(() => { });
+      if (key === idx || inflight.has(key)) continue;
+      const evicted = pageCache.get(key);
+      pageCache.delete(key);
+      evicted.then(page => page.destroy && page.destroy()).catch(() => { });
     }
-    return p;
+    return pageProxy;
   };
   return {
     names, comicInfo, vector: true, vectorMaxScale: PDF_MAX_SCALE,
-    pageDims: async i => {
-      if (!dimsCache.has(i)) {
-        inflight.add(i);
+    pageDims: async idx => {
+      if (!dimsCache.has(idx)) {
+        inflight.add(idx);
         try {
-          const p = await getPage(i);
-          const v = p.getViewport({ scale: 1 });
-          dimsCache.set(i, { w: Math.round(v.width), h: Math.round(v.height) });
-        } finally { inflight.delete(i); }
+          const pageProxy = await getPage(idx);
+          const viewport = pageProxy.getViewport({ scale: 1 });
+          dimsCache.set(idx, { w: Math.round(viewport.width), h: Math.round(viewport.height) });
+        } finally { inflight.delete(idx); }
       }
-      return dimsCache.get(i);
+      return dimsCache.get(idx);
     },
-    bitmap: async (i, targetW) => {
-      inflight.add(i);
+    bitmap: async (idx, targetWidth) => {
+      inflight.add(idx);
       try {
-        const p = await getPage(i);
-        const v = p.getViewport({ scale: 1 });
-        const s = Math.min(PDF_MAX_SCALE, targetW / v.width,
-          MAX_DECODE_SIDE / v.width, MAX_DECODE_SIDE / v.height);
-        const vp = p.getViewport({ scale: s });
-        const cv = document.createElement('canvas');
-        cv.width = Math.round(vp.width); cv.height = Math.round(vp.height);
-        await p.render({ canvasContext: cv.getContext('2d'), viewport: vp }).promise;
-        p.cleanup();
-        return cv;
-      } finally { inflight.delete(i); }
+        const pageProxy = await getPage(idx);
+        const viewport = pageProxy.getViewport({ scale: 1 });
+        const scale = Math.min(PDF_MAX_SCALE, targetWidth / viewport.width,
+          MAX_DECODE_SIDE / viewport.width, MAX_DECODE_SIDE / viewport.height);
+        const scaledViewport = pageProxy.getViewport({ scale });
+        const canvas = document.createElement('canvas');
+        canvas.width = Math.round(scaledViewport.width); canvas.height = Math.round(scaledViewport.height);
+        await pageProxy.render({ canvasContext: canvas.getContext('2d'), viewport: scaledViewport }).promise;
+        pageProxy.cleanup();
+        return canvas;
+      } finally { inflight.delete(idx); }
     },
-    close() { doc.destroy(); URL.revokeObjectURL(url); },
+    close() { pdfDoc.destroy(); URL.revokeObjectURL(url); },
   };
 }
 
 function makeFacade(names, blobFn, close, headFn) {
   if (!names.length) throw new Error('No images found in archive');
-  const lru = new Map();
+  const blobCache = new Map();
   let blobBytes = 0;
   const lowMem = (navigator.deviceMemory || 4) < 4;
   const byteCap = (lowMem ? 48 : 96) * 1024 * 1024;
   const countCap = lowMem ? 16 : BLOB_LRU;
-  const drop = k => {
-    const p = lru.get(k);
-    if (p && p.counted) blobBytes = Math.max(0, blobBytes - (p.size || 0));
-    lru.delete(k);
+  const drop = key => {
+    const promise = blobCache.get(key);
+    if (promise && promise.counted) blobBytes = Math.max(0, blobBytes - (promise.size || 0));
+    blobCache.delete(key);
   };
   const enforce = () => {
-    while (lru.size > countCap || blobBytes > byteCap) {
-      const k = lru.keys().next().value;
-      if (k == null) break;
-      drop(k);
+    while (blobCache.size > countCap || blobBytes > byteCap) {
+      const key = blobCache.keys().next().value;
+      if (key == null) break;
+      drop(key);
     }
   };
-  const getBlob = i => {
-    let p = lru.get(i);
-    if (!p) {
-      p = blobFn(i);
-      lru.set(i, p);
-      p.then(b => {
-        if (lru.get(i) !== p) return;
-        p.size = b && b.size || 0;
-        p.counted = true;
-        blobBytes += p.size;
+  const getBlob = idx => {
+    let promise = blobCache.get(idx);
+    if (!promise) {
+      promise = blobFn(idx);
+      blobCache.set(idx, promise);
+      promise.then(blob => {
+        if (blobCache.get(idx) !== promise) return;
+        promise.size = blob && blob.size || 0;
+        promise.counted = true;
+        blobBytes += promise.size;
         enforce();
-      }, () => { if (lru.get(i) === p) drop(i); });
+      }, () => { if (blobCache.get(idx) === promise) drop(idx); });
       enforce();
     } else {
-      lru.delete(i); lru.set(i, p);
+      blobCache.delete(idx); blobCache.set(idx, promise);
     }
-    return p;
+    return promise;
   };
   return { names, getBlob, close, head: headFn || null };
 }

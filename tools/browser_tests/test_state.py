@@ -115,6 +115,25 @@ def test_aes128_zip_opens(t):
     t.wait_painted()
 
 
+def test_aes_zip_comicinfo_loads(t):
+    if not os.path.exists(t.fixture_path('Z_aes256.cbz')):
+        return
+    t.goto('/')
+    t.open_fixture_file('Z_aes256.cbz', await_open=False)
+    t.page.wait_for_selector('#ask.on')
+    t.page.fill('#askinput', 'test1234')
+    t.page.click('#askok')
+    t.wait_pages(4)
+    t.page.click('#btnInfo')
+    t.page.wait_for_selector('#info.on')
+    rows = t.page.evaluate(
+        """() => Object.fromEntries([...document.querySelectorAll('#infotable tr')]
+            .map(tr => [...tr.children].map(td => td.textContent)))"""
+    )
+    assert rows.get('Series') == 'Test Series'
+    assert rows.get('Title') == 'Fixture Issue'
+
+
 def test_bookmarks_position_layout_restore(t):
     t.open_fixture_file('A_mixed.cbz', 12)
     t.page.click('#pglabel')
