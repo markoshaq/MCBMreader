@@ -173,3 +173,57 @@ def test_remote_src_page_parameter(t):
     t.open_fixture('A_mixed.cbz', 12, page_no=3)
     t.wait_idx(2)
     t.wait_painted()
+
+
+def test_reset_book_state(t):
+    t.open_fixture_file('A_mixed.cbz', 12)
+    t.page.click('#pglabel')
+    t.page.wait_for_selector('#ask.on')
+    t.page.fill('#askinput', '4')
+    t.page.click('#askok')
+    t.wait_idx(3)
+    t.page.evaluate("() => window.__reader.rotateBy(90)")
+    t.page.evaluate("() => window.__reader.toggleBookmark()")
+    t.click_seg('fit', 'width')
+
+    fk = t.fixture_key('A_mixed.cbz')
+    t.page.wait_for_function(
+        "k => localStorage.getItem('mreader.pos.' + k) === '3'", arg=fk)
+    assert t.page.evaluate("k => localStorage.getItem('mreader.rot.' + k)", arg=fk) == '90'
+    assert json.loads(t.page.evaluate("k => localStorage.getItem('mreader.bmk.' + k)", arg=fk)) == [3]
+    assert t.page.evaluate("k => localStorage.getItem('mreader.fit.' + k)", arg=fk) == 'width'
+
+    # the first click only arms the button
+    t.page.evaluate("() => document.getElementById('btnResetBook').click()")
+    t.page.wait_for_timeout(200)
+    assert t.page.evaluate("k => localStorage.getItem('mreader.pos.' + k)", arg=fk) == '3'
+    assert t.state()['idx'] == 3
+
+    t.page.evaluate("() => document.getElementById('btnResetBook').click()")
+    t.page.wait_for_function("() => window.__reader.V.idx === 0 && window.__reader.V.rot === 0")
+    st = t.state()
+    assert st['idx'] == 0, st
+    assert st['zoom'] == 1, st
+    assert t.page.evaluate("k => localStorage.getItem('mreader.rot.' + k)", arg=fk) is None
+    assert t.page.evaluate("k => localStorage.getItem('mreader.bmk.' + k)", arg=fk) is None
+    assert t.page.evaluate("k => localStorage.getItem('mreader.fit.' + k)", arg=fk) is None
+    assert t.page.evaluate("k => localStorage.getItem('mreader.layout.' + k)", arg=fk) is None
+    # measured caches drop too, so trimming re-detects on the next open
+    t.page.wait_for_function(
+        """async k => {
+            const m = await import('/js/idb.js');
+            return (await m.idb.get('dim:' + k)) === undefined
+                && (await m.idb.get('crop:' + k)) === undefined;
+        }""", arg=fk)
+    bmcount = t.page.evaluate("() => document.querySelectorAll('#bookmarks .lrow').length")
+    assert bmcount == 0, bmcount
+
+    # the book itself and its recent record survive the reset
+    assert st['pages'] == 12, st
+    t.page.reload(wait_until='domcontentloaded')
+    t.page.wait_for_function("() => !!window.__reader")
+    t.open_fixture_file('A_mixed.cbz', 12)
+    st = t.state()
+    assert st['idx'] == 0, st
+    assert st['rot'] == 0, st
+    assert t.page.evaluate("() => document.getElementById('btnBmk').getAttribute('aria-pressed')") == 'false'

@@ -191,6 +191,27 @@ def test_share_target_opens_shared_file(t):
     ) == 0
 
 
+def clear_idb_file_cache(t):
+    # persistFile is fire-and-forget inside openFile: wait for the metadata
+    # key to land first, then wipe, or the write can race past the clear
+    t.page.wait_for_function(
+        """async () => {
+            const m = await import('/js/idb.js');
+            const ks = await m.idb.keys();
+            return ks.some(k => typeof k === 'string' && k.startsWith('fm:'));
+        }"""
+    )
+    t.page.evaluate(
+        """async () => {
+            const m = await import('/js/idb.js');
+            const ks = await m.idb.keys();
+            for (const k of ks)
+                if (typeof k === 'string' && (k.startsWith('file:') || k.startsWith('fm:')))
+                    await m.idb.del(k);
+        }"""
+    )
+
+
 def test_nohandle_recent_repick_restores_state(t):
     t.goto('/test-nofsa.html')
     assert t.page.evaluate("() => !('showOpenFilePicker' in window)")
@@ -201,6 +222,7 @@ def test_nohandle_recent_repick_restores_state(t):
     t.page.click('#askok')
     t.wait_idx(3)
     t.page.evaluate("() => window.__reader.writeRecent()")
+    clear_idb_file_cache(t)
 
     t.page.reload(wait_until='domcontentloaded')
     t.page.wait_for_function("() => !!window.__reader")
@@ -234,6 +256,90 @@ def test_nohandle_recent_reopens_from_session_cache(t):
     t.wait_pages(12)
     t.page.wait_for_timeout(300)
     assert not chooser, 'file picker should not open for a cached recent'
+
+
+def test_nohandle_recent_reopens_after_reload_from_idb(t):
+    t.goto('/test-nofsa.html')
+    t.open_fixture_raw('A_mixed.cbz', 12)
+    t.page.click('#pglabel')
+    t.page.wait_for_selector('#ask.on')
+    t.page.fill('#askinput', '4')
+    t.page.click('#askok')
+    t.wait_idx(3)
+    t.page.evaluate("() => window.__reader.writeRecent()")
+    # the write is fire-and-forget; wait until the bytes actually landed
+    t.page.wait_for_function(
+        """async () => {
+            const m = await import('/js/idb.js');
+            const ks = await m.idb.keys();
+            return ks.some(k => typeof k === 'string' && k.startsWith('file:'));
+        }"""
+    )
+
+    # the newest recent now silently reopens at boot, same as a live grant
+    t.page.reload(wait_until='domcontentloaded')
+    t.page.wait_for_function("() => !!window.__reader && window.__reader.pages.length === 12")
+    t.wait_idx(3)
+
+    # and a non-newest recent reopens by click from the same cache
+    t.open_fixture_raw('B_even.cbz', 10)
+    t.page.evaluate("() => window.__reader.writeRecent()")
+    t.page.wait_for_function(
+        """async () => {
+            const m = await import('/js/idb.js');
+            const ks = await m.idb.keys();
+            return ks.filter(k => typeof k === 'string' && k.startsWith('file:')).length === 2;
+        }"""
+    )
+    t.page.reload(wait_until='domcontentloaded')
+    t.page.wait_for_function("() => !!window.__reader && window.__reader.pages.length > 0")
+    t.page.evaluate(
+        """async () => {
+            const files = await import('/js/files.js');
+            files.closeFile();
+        }"""
+    )
+    t.page.wait_for_selector('#recents.on .libcard')
+    chooser = []
+    t.page.on('filechooser', lambda fc: chooser.append(fc))
+    t.page.evaluate(
+        """() => [...document.querySelectorAll('#recents.on .libcard')]
+            .find(c => c.title === 'A_mixed.cbz').click()"""
+    )
+    t.page.wait_for_function(
+        "() => window.__reader.pages.length === 12 && document.title.startsWith('Test Series')"
+    )
+    t.wait_idx(3)
+    t.page.wait_for_timeout(300)
+    assert not chooser, 'file picker should not open when the book is in idb'
+
+
+def test_forget_recent_drops_cached_blob(t):
+    t.goto('/test-nofsa.html')
+    t.open_fixture_raw('A_mixed.cbz', 12)
+    t.page.evaluate("() => window.__reader.writeRecent()")
+    t.page.wait_for_function(
+        """async () => {
+            const m = await import('/js/idb.js');
+            const ks = await m.idb.keys();
+            return ks.some(k => typeof k === 'string' && k.startsWith('file:'));
+        }"""
+    )
+    t.page.evaluate(
+        """async () => {
+            const r = await import('/js/recents.js');
+            const recs = await r.bookRecs();
+            for (const it of recs) await r.forgetRecent(it);
+        }"""
+    )
+    left = t.page.evaluate(
+        """async () => {
+            const m = await import('/js/idb.js');
+            const ks = await m.idb.keys();
+            return ks.filter(k => typeof k === 'string' && (k.startsWith('file:') || k.startsWith('fm:')));
+        }"""
+    )
+    assert not left, left
 
 
 def test_open_button_skips_menu_without_folder_support(t):
@@ -281,6 +387,7 @@ def test_remote_recent_repick_matches_bytes(t):
     t.page.click('#askok')
     t.wait_idx(3)
     t.page.evaluate("() => window.__reader.writeRecent()")
+    clear_idb_file_cache(t)
 
     t.goto('/')
     t.page.wait_for_selector('#recents.on .libcard')
@@ -738,3 +845,86 @@ def test_homebg_color_input_follows_theme(t):
     assert t.page.eval_on_selector('#homebgcol', 'el => el.value') == '#ececec'
     t.page.click('#btnTheme')
     assert t.page.eval_on_selector('#homebgcol', 'el => el.value') == '#000000'
+
+
+def test_pinned_recent_sorts_first_and_survives_prune(t):
+    t.goto('/')
+    t.open_fixture_raw('C_odd.cbz', 11)
+    t.page.evaluate("() => window.__reader.writeRecent()")
+    t.open_fixture_raw('B_even.cbz', 10)
+    t.page.evaluate("() => window.__reader.writeRecent()")
+    t.page.keyboard.press('q')
+    t.page.wait_for_selector('#recents.on .libcard')
+    t.page.wait_for_timeout(900)
+
+    # newest first before pinning
+    first = t.page.eval_on_selector('#recents .libcard .t', 'e => e.textContent')
+    assert 'B Even' in first, first
+
+    # pin the older book: it jumps ahead of the newer one
+    t.page.click('#recents .libcell:nth-child(2) .pinb')
+    t.page.wait_for_function(
+        "() => document.querySelector('#recents .libcell:nth-child(1) .pinb') && document.querySelector('#recents .libcell:nth-child(1) .pinb').classList.contains('on')"
+    )
+    first = t.page.eval_on_selector('#recents .libcard .t', 'e => e.textContent')
+    assert 'C Odd' in first, first
+
+    # the pin survives a reload and a writeRecent rewrite
+    t.page.reload(wait_until='domcontentloaded')
+    t.page.wait_for_function("() => !!window.__reader")
+    t.page.wait_for_selector('#recents.on .libcard')
+    first = t.page.eval_on_selector('#recents .libcard .t', 'e => e.textContent')
+    assert 'C Odd' in first, first
+    pinned = t.page.evaluate(
+        """async () => {
+            const m = await import('/js/recents.js');
+            return (await m.bookRecs()).filter(r => r.pinned).length;
+        }"""
+    )
+    assert pinned == 1, pinned
+
+    # panel rows carry the same toggle, and unpinning restores recency order
+    t.page.keyboard.press('s')
+    t.page.wait_for_selector('#panel.on')
+    t.page.click('#panel details[data-grp=more] > summary')
+    firstrow = t.page.eval_on_selector('#panelrecents .lrow .rn', 'e => e.textContent')
+    assert 'C Odd' in firstrow, firstrow
+    t.page.click('#panelrecents .lrow .pinb')
+    t.page.wait_for_function(
+        "() => !document.querySelector('#recents .libcell .pinb.on')"
+    )
+    first = t.page.eval_on_selector('#recents .libcard .t', 'e => e.textContent')
+    assert 'B Even' in first, first
+
+
+def test_prune_keeps_pinned_beyond_cap(t):
+    t.goto('/')
+    # 52 unpinned books plus one pinned book older than all of them
+    t.page.evaluate(
+        """async () => {
+            const m = await import('/js/idb.js');
+            const now = Date.now();
+            for (let i = 0; i < 52; i++) {
+                await m.idb.put('fk' + i, {
+                    name: 'book' + i + '.cbz', fk: 'fk' + i, k: 'fk' + i,
+                    ts: now - i * 1000, pos: 0, total: 10, nohandle: true,
+                });
+            }
+            await m.idb.put('fkpinned', {
+                name: 'pinned.cbz', fk: 'fkpinned', k: 'fkpinned',
+                ts: now - 100000, pos: 0, total: 10, nohandle: true, pinned: true,
+            });
+        }"""
+    )
+    t.page.evaluate("async () => { const m = await import('/js/recents.js'); await m.pruneRecents(); }")
+    survivors = t.page.evaluate(
+        """async () => {
+            const m = await import('/js/recents.js');
+            return (await m.bookRecs()).map(r => r.fk);
+        }"""
+    )
+    assert 'fkpinned' in survivors, survivors[-3:]
+    assert 'fk51' not in survivors, 'oldest unpinned should be pruned'
+    assert 'fk50' not in survivors, 'second oldest unpinned should be pruned'
+    assert 'fk0' in survivors
+    assert len(survivors) == 51, len(survivors)

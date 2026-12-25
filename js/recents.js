@@ -1,9 +1,9 @@
 // recents.js - recent books list; handles and presets live elsewhere
 import { actions } from './actions.js';
-import { fileKey, writeRecent } from './book.js';
+import { dropPerFileKeys, fileKey, writeRecent } from './book.js';
 import { idb } from './idb.js';
 import { openSeq } from './state.js';
-import { $, X_ICON, nameHue, niceTitle, sameFileContent, sameFileVersion, toast } from './util.js';
+import { $, PIN_ICON, X_ICON, nameHue, niceTitle, sameFileContent, sameFileVersion, toast } from './util.js';
 
 export async function rememberRecent() {
   try { await writeRecent(); renderRecents(); } catch { }
@@ -15,8 +15,9 @@ export const isBookRec = it => it && typeof it.name === 'string' && it.name &&
   (it.nohandle === true || (it.handle && it.handle.kind === 'file'));
 
 // idb.all() would also pull dim:/crop: JSON and the homebg blob; recents
-// only ever need book records, so fetch keys and get the plausible ones
-const BOOK_SKIP = /^(dim:|crop:)/;
+// only ever need book records, so fetch keys and get the plausible ones.
+// file: keys are whole-book blobs and must never be fetched here at all
+const BOOK_SKIP = /^(dim:|crop:|file:|fm:)/;
 export async function bookRecs() {
   const ks = await idb.keys();
   const out = [];
@@ -31,15 +32,27 @@ export async function bookRecs() {
 }
 
 // recents and their persisted page thumbs grow forever otherwise;
-// keep the newest 50 books and drop their t: thumb keys with them
+// keep the newest 50 unpinned books and drop their t: thumb keys with them.
+// pinned books are the user's explicit keep-list and never age out
 export async function pruneRecents() {
   try {
     const books = (await bookRecs())
       .sort((a, b) => (+b.ts || 0) - (+a.ts || 0));
-    const stale = books.slice(50);
-    if (!stale.length) return;
+    const stale = books.filter(it => !it.pinned).slice(50);
     const keys = await idb.keys('thumbs');
     for (const it of stale) await forgetRecent(it, keys);
+    // cached book blobs whose record is gone (a persist write landing after
+    // a forget, or a crashed cleanup) have no way back in; drop them
+    const dead = new Set(stale);
+    const live = new Set(books.filter(it => !dead.has(it)).map(it => it.fk).filter(Boolean));
+    const ks = await idb.keys();
+    for (const k of ks) {
+      if (typeof k !== 'string' || !k.startsWith('fm:')) continue;
+      const fk = k.slice(3);
+      if (live.has(fk)) continue;
+      await idb.del('file:' + fk);
+      await idb.del('fm:' + fk);
+    }
   } catch { }
 }
 
@@ -59,13 +72,12 @@ export async function forgetRecent(it, thumbKeys) {
     const key = fk || it.name;
     await idb.del('dim:' + key);
     await idb.del('crop:' + key);
+    await idb.del('file:' + key);
+    await idb.del('fm:' + key);
     const keys = thumbKeys || await idb.keys('thumbs');
     const pfx = 't:' + key + ':';
     for (const k of keys) if (typeof k === 'string' && k.startsWith(pfx)) await idb.del(k, 'thumbs');
-    if (fk) try {
-      for (const k of ['pos', 'rot', 'dir', 'bmk', 'layout', 'fit', 'off', 'crop', 'zoom', 'wtn'])
-        localStorage.removeItem('mreader.' + k + '.' + fk);
-    } catch { }
+    if (fk) dropPerFileKeys(fk);
   } catch { }
 }
 
@@ -94,6 +106,28 @@ export async function openRecentItem(it) {
       supersede: same ? null : it,
     });
   } catch (e) { toast(e.message); }
+}
+
+// pinned books sort ahead of everything else and never age out in pruneRecents
+const byPinThenRecency = (a, b) =>
+  ((b.pinned ? 1 : 0) - (a.pinned ? 1 : 0)) || ((+b.ts || 0) - (+a.ts || 0));
+
+async function togglePin(it) {
+  try {
+    await idb.put(it.k || it.name, { ...it, pinned: !it.pinned });
+    renderRecents();
+  } catch { }
+}
+
+function pinButton(it, what) {
+  const b = document.createElement('button');
+  b.className = 'pinb icon' + (it.pinned ? ' on' : '');
+  b.setAttribute('aria-label', `${it.pinned ? 'Unpin' : 'Pin'} ${dispName(it)}${what ? ' ' + what : ''}`);
+  b.setAttribute('aria-pressed', it.pinned ? 'true' : 'false');
+  b.title = it.pinned ? 'Unpin' : 'Pin';
+  b.innerHTML = PIN_ICON;
+  b.onclick = () => togglePin(it);
+  return b;
 }
 
 function thumbUrl(img, blob) {
@@ -166,7 +200,7 @@ export async function renderRecents() {
     }
   }
   const items = all.filter(it => !it.hidden)
-    .sort((a, b) => (+b.ts || 0) - (+a.ts || 0)).slice(0, 50);
+    .sort(byPinThenRecency).slice(0, 50);
   const lib = $('recents').querySelector('.lib');
   lib.replaceChildren();
   $('recents').classList.toggle('on', items.length > 0);
@@ -193,7 +227,7 @@ export async function renderRecents() {
     pb.onclick = open;
     const row = document.createElement('div');
     row.className = 'lrow';
-    row.appendChild(pb);
+    row.append(pb, pinButton(it, 'in recent files'));
     // the open book would write itself straight back on the next page turn
     if ((it.fk || it.k) !== fileKey) {
       const x = document.createElement('button');
@@ -209,6 +243,9 @@ export async function renderRecents() {
     const cell = document.createElement('div');
     cell.className = 'libcell';
     cell.appendChild(bookCard(it));
+    const pn = pinButton(it, 'in continue reading');
+    pn.classList.add('cardpin');
+    cell.appendChild(pn);
     const hb = document.createElement('button');
     hb.className = 'bmx icon';
     hb.setAttribute('aria-label', `Hide ${dispName(it)} from continue reading`);
@@ -263,24 +300,37 @@ document.addEventListener('click', e => {
   if (sw && sw.contains(e.target)) { e.preventDefault(); e.stopPropagation(); }
 }, true);
 
-// silent reopen of the newest recent at boot: only fires when the browser
-// still has a live grant for the handle, otherwise it is a no-op
+// silent reopen of the newest recent at boot. with a handle it only fires
+// when the browser still has a live grant; without one it needs the book
+// bytes in idb, which never touch the user's disk again
 export async function reopenLast() {
-  if (!('showOpenFilePicker' in window)) return;
   const seq = openSeq;
   let items = [];
   try { items = await bookRecs(); } catch { return; }
-  const it = items.filter(it => !it.hidden && it.handle && it.handle.kind === 'file')
-    .sort((a, b) => (+b.ts || 0) - (+a.ts || 0))[0];
-  if (!it) return;
-  try {
-    if (await it.handle.queryPermission({ mode: 'read' }) !== 'granted') return;
-    const f = await it.handle.getFile();
-    const same = sameFileVersion(it.fk, f) || await sameFileContent(it.fk, f);
-    if (openSeq !== seq) return;
-    actions.openFile(f, it.handle, {
-      fk: same ? it.fk : undefined,
-      supersede: same ? null : it,
-    });
-  } catch { }
+  const visible = items.filter(it => !it.hidden)
+    .sort((a, b) => (+b.ts || 0) - (+a.ts || 0));
+  if ('showOpenFilePicker' in window) {
+    const it = visible.filter(it => it.handle && it.handle.kind === 'file')[0];
+    if (!it) return;
+    try {
+      if (await it.handle.queryPermission({ mode: 'read' }) !== 'granted') return;
+      const f = await it.handle.getFile();
+      const same = sameFileVersion(it.fk, f) || await sameFileContent(it.fk, f);
+      if (openSeq !== seq) return;
+      actions.openFile(f, it.handle, {
+        fk: same ? it.fk : undefined,
+        supersede: same ? null : it,
+      });
+    } catch { }
+    return;
+  }
+  // same rule as the handle path: only the newest recent is eligible,
+  // falling through to older books would reopen something long finished
+  const it = visible[0];
+  if (!it || !it.fk) return;
+  const b = await actions.cachedIdbFile(it.fk);
+  if (!b || openSeq !== seq) return;
+  const f = b instanceof File && b.name ? b
+    : new File([b], it.name || 'book.cbz', { type: b.type });
+  actions.openFile(f, null, { fk: it.fk });
 }

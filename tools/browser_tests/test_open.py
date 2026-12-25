@@ -41,7 +41,9 @@ def test_sw_shell_js_list_matches_disk(t):
     names = set(re.findall(r"'([^']+)'", seg.group(1)))
     disk = {f[:-3] for f in os.listdir(os.path.join(ROOT, 'js')) if f.endswith('.js')}
     assert names == disk, f'SHELL js list {sorted(names)} vs js/ {sorted(disk)}'
-    assert "'test-nofsa.js'" in sw
+    # test-nofsa files are dev-only; they must stay out of the shell pre-cache
+    shell = re.search(r'const SHELL = \[(.*?)\];', sw, re.S).group(1)
+    assert 'test-nofsa' not in shell, 'test-nofsa files leaked into the shell cache'
 
 
 def test_nofsa_page_stays_in_sync(t):

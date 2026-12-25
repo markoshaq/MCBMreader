@@ -42,6 +42,7 @@ actions.collectArchives = collectArchives;
 actions.openQueue = openQueue; actions.openMenu = openMenu;
 actions.closeFile = closeFile; actions.pickFile = pickFile; actions.pickFolder = pickFolder;
 actions.repickRecent = repickRecent;
+actions.cachedIdbFile = cachedIdbFile;
 
 // session-only File copies so nohandle recents reopen without a re-pick;
 // the file input stays the fallback after a reload
@@ -63,6 +64,68 @@ function cacheFile(fk, file, memoryBacked) {
     fileCache.delete(k);
   }
   fileCacheBytes = Math.max(0, fileCacheBytes);
+}
+// handleless books also persist in idb so a recent still opens after a
+// restart: blob under file:<fk>, small eviction record under fm:<fk> so a
+// timestamp refresh never rewrites the bytes. bounded twice, any single
+// book and then the whole shelf, oldest first. best-effort: a full or
+// absent quota just skips the copy
+const IDB_FILE_CAP = 250 * 1024 * 1024;
+const IDB_CACHE_CAP = 2048 * 1024 * 1024;
+export async function persistFile(fk, file) {
+  if (!fk || !file || file.size > IDB_FILE_CAP) return;
+  try {
+    const bk = 'file:' + fk, mk = 'fm:' + fk;
+    const [old, blob] = await Promise.all([idb.get(mk), idb.get(bk)]);
+    // size matching is enough: the fileKey already carries size and mtime
+    if (!old || old.size !== file.size || !(blob instanceof Blob))
+      await idb.put(bk, file);
+    await idb.put(mk, { size: file.size, ts: Date.now() });
+    const ks = await idb.keys();
+    const blobs = new Set(), metas = new Set();
+    for (const k of ks) {
+      if (typeof k !== 'string') continue;
+      if (k.startsWith('file:')) blobs.add(k.slice(5));
+      if (k.startsWith('fm:')) metas.add(k.slice(3));
+    }
+    // half-written pairs from a crashed put are pure waste
+    for (const fk of [...blobs, ...metas]) {
+      if (blobs.has(fk) && metas.has(fk)) continue;
+      await idb.del('file:' + fk);
+      await idb.del('fm:' + fk);
+      blobs.delete(fk);
+      metas.delete(fk);
+    }
+    const entries = [];
+    let total = 0;
+    for (const fk of metas) {
+      if (!blobs.has(fk)) continue;
+      const v = await idb.get('fm:' + fk);
+      if (v && Number.isFinite(v.size)) {
+        entries.push({ fk, ts: +v.ts || 0, size: v.size });
+        total += v.size;
+      }
+    }
+    entries.sort((a, b) => a.ts - b.ts);
+    for (const e of entries) {
+      if (total <= IDB_CACHE_CAP) break;
+      await idb.del('file:' + e.fk);
+      await idb.del('fm:' + e.fk);
+      total -= e.size;
+    }
+  } catch { }
+}
+// reopening bytes already on the shelf: idb round-trips File objects with
+// name and type, and the caller passes fk explicitly so identity is stable
+export async function cachedIdbFile(fk) {
+  try {
+    const b = await idb.get('file:' + fk);
+    if (b instanceof Blob) {
+      await b.slice(0, 1).arrayBuffer();   // prove the blob backing survived
+      return b;
+    }
+  } catch { }
+  return null;
 }
 async function makeCoverThumb(fk) {
   try {
@@ -104,6 +167,8 @@ export async function openFile(file, h = null, opts = {}) {
     setBook(arc, arc.names, fk, arc.comicTitle || null, arc.comicInfo, file);
     if (opts.supersede) forgetRecent(opts.supersede);
     cacheFile(fk, file, fk.startsWith('remote:') || fk.startsWith('shared:'));
+    // handle-backed books reopen from disk, everything else needs the copy
+    if (!h) persistFile(fk, file);
     setDirPos(opts.qitem || h);
     titleEl.textContent = comicTitle || niceTitle(file.name);
     titleEl.title = file.name;
@@ -233,6 +298,16 @@ export async function repickRecent(it) {
     } catch {
       fileCacheBytes -= hit.cost || 0;
       fileCache.delete(it.fk);
+    }
+  }
+  if (it.fk) {
+    const stored = await cachedIdbFile(it.fk);
+    if (stored) {
+      // idb may drop the File wrapper; the name drives title and archive sniffing
+      const f = stored instanceof File && stored.name ? stored
+        : new File([stored], it.name || 'book.cbz', { type: stored.type });
+      openFile(f, null, { fk: it.fk });
+      return;
     }
   }
   const inp = document.createElement('input');

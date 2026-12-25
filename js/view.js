@@ -1,18 +1,49 @@
 // view.js - page navigation, bookmarks, slideshow, page rendering
 import { actions } from './actions.js';
 import { archive, bookFile, fileKey, nextFileHandle, pages, savePos } from './book.js';
-import { ensureAllDims, ensureCrop, ensureDims, fillCanvas, preloadAround, renderPage, rotatedDims } from './decode.js';
+import { ensureAllDims, ensureCrop, ensureDims, fillCanvas, preloadAround, renderPage, resetCanvases, rotatedDims } from './decode.js';
 import { ask } from './dialog.js';
 import { bookFlip } from './flip.js';
-import { scrollToPage } from './flow.js';
-import { applyTransform, bookCW, bookDims, bookH, buildPairs, isWide, neededDecodeW, pairOf, pairs, scale, soloSide, spreadDims, spreadIdxs, spreadMode } from './layout.js';
+import { flowZoomAt, scrollToPage } from './flow.js';
+import { applyTransform, bookCW, bookDims, bookH, buildPairs, isWide, neededDecodeW, pairOf, pairs, resetPairs, scale, soloSide, spreadDims, spreadIdxs, spreadMode } from './layout.js';
 import { pageLabel, progTo, syncBmk } from './hud.js';
 import { S, animDur, reducedMotion, saveSettings } from './settings.js';
 import { V, bmarks, bumpShowGen, showGen } from './state.js';
-import { drawTicks, thumbFor } from './thumbs.js';
+import { drawTicks, prefetchThumbs, resetThumbs, thumbFor } from './thumbs.js';
 import { $, X_ICON, btnBmk, extOf, ls, pglabel, stage, toast, viewport } from './util.js';
 
 actions.show = show; actions.jump = jump;
+// live half of the panel's per-book reset: position, rotation, zoom,
+// bookmarks. stored keys are wiped by the caller; S is the user's global
+// default and must not move
+export function resetBookRuntime() {
+  if (!pages.length) return;
+  const rotated = V.rot !== 0;
+  V.idx = 0;
+  V.rot = 0;
+  V.zoom = 1;
+  if (rotated) {
+    resetCanvases();
+    resetThumbs();
+    resetPairs();
+    prefetchThumbs();
+  }
+  bmarks.length = 0;
+  renderBookmarks();
+  drawTicks();
+  syncBmk();
+  clearHist();
+  if (S.layout === 'flow') {
+    flowZoomAt(1);
+    scrollToPage(0, true);
+  } else {
+    // an empty stage skips the keep-zoom anchor and the enter animation,
+    // so the reset spread lands clean instead of inheriting the old view
+    stage.replaceChildren();
+    show(0);
+  }
+}
+actions.resetBookRuntime = resetBookRuntime;
 
 // ---------- back stack: big jumps can be undone, page turns are not recorded ----------
 

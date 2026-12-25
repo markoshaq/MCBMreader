@@ -2,7 +2,7 @@
 
 import { actions } from './actions.js';
 import { ARCHIVE_EXT } from './archive.js';
-import { archive, bookFile, comicInfo, dirQueueIndex, dirQueueItems, dirQueuePath, fileKey, nextFileHandle, pages } from './book.js';
+import { archive, bookFile, comicInfo, dirQueueIndex, dirQueueItems, dirQueuePath, dropPerFileKeys, fileKey, nextFileHandle, pages } from './book.js';
 import { resetCanvases } from './decode.js';
 import { applyFlowCol, applyFlowSb, enterFlow, exitFlow, flowKeyScroll, flowKeyStop, flowZoom, flowZoomAt, rebuildFlow, scheduleFlowWidths, scrollToPage } from './flow.js';
 import { idb } from './idb.js';
@@ -325,6 +325,33 @@ export function applyCrop() {
 }
 $('btnSavePage').onclick = savePages;
 $('btnSaveOrig').onclick = saveOriginalPages;
+// per-book reset drops the saved reading state and the measured caches;
+// the live book rewinds to a fresh-open state so nothing stale survives
+$('btnResetBook').onclick = async () => {
+  const b = $('btnResetBook');
+  if (!pages.length) return;
+  if (!b.dataset.armed) {
+    b.dataset.armed = '1';
+    b.textContent = 'Reset this book? Click again';
+    setTimeout(() => { delete b.dataset.armed; b.textContent = 'Reset Book State'; }, 4000);
+    return;
+  }
+  delete b.dataset.armed;
+  b.textContent = 'Reset Book State';
+  const fk = fileKey;
+  if (fk) {
+    dropPerFileKeys(fk);
+    try {
+      await idb.del('dim:' + fk);
+      await idb.del('crop:' + fk);
+      const keys = await idb.keys('thumbs');
+      const pfx = 't:' + fk + ':';
+      for (const k of keys) if (typeof k === 'string' && k.startsWith(pfx)) await idb.del(k, 'thumbs');
+    } catch { }
+  }
+  actions.resetBookRuntime();
+  toast('Book state reset');
+};
 $('btnPrevBook').onclick = () => { setPanel(false); openSibling(-1, true); };
 $('btnNextBook').onclick = () => { setPanel(false); openSibling(1); };
 dimslider.addEventListener('input', () => {

@@ -10,6 +10,15 @@ export let comicTitle = null, lastThumb = null, comicInfo = null, bookFile = nul
 export let recentHandle = null;
 let dirQueue = [], dirIdx = -1, dirPaths = new WeakMap();
 
+// every per-file localStorage suffix; forgetRecent and the panel's
+// per-book reset both wipe exactly this set
+export const PERFILE_KEYS = ['pos', 'rot', 'dir', 'bmk', 'layout', 'fit', 'off', 'crop', 'zoom', 'wtn'];
+export function dropPerFileKeys(fk) {
+  try {
+    for (const k of PERFILE_KEYS) localStorage.removeItem('mreader.' + k + '.' + fk);
+  } catch { }
+}
+
 export function setBook(a, pgs, fk, title, info, file) {
   archive = a; pages = pgs; fileKey = fk; comicTitle = title;
   comicInfo = info || null; lastThumb = null;
@@ -56,7 +65,8 @@ export function writeRecent() {
       const old = (await idb.get(rec.k)) || (await idb.get(rec.name)) || {};
       await idb.put(rec.k, { ...rec, title: rec.title || old.title || '',
         thumb: thumb || (old.thumb instanceof Blob ? old.thumb : null), added: +old.added || rec.ts,
-        ...(old.hidden ? { hidden: true } : {}) });
+        ...(old.hidden ? { hidden: true } : {}),
+        ...(old.pinned ? { pinned: true } : {}) });
       if (rec.k !== rec.name && rec.name) await idb.del(rec.name);   // drop the legacy name-keyed entry
     } catch { }
   });

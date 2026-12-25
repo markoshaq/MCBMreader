@@ -14,6 +14,12 @@
 }
 * { box-sizing: border-box; margin: 0; padding: 0 }
 html, body { height: 100% }
+/* noscript is display:none with JS on, so this only ever paints without it */
+.noscript { position: fixed; inset: 0; z-index: 100; display: grid; place-items: center;
+  background: var(--bg); color: var(--fg); padding: 24px; text-align: center }
+.noscript h1 { font-size: 22px; margin-bottom: 10px }
+.noscript p { max-width: 42ch; color: var(--dim); margin: 0 auto; line-height: 1.6 }
+.noscript a { color: var(--acc) }
 body {
   overflow: hidden;
   background: var(--bg);
@@ -492,16 +498,24 @@ body.nofile #prog { display: none }
 
 .libcell { position: relative }
 .libcell .libcard { width: 100% }
-.libcell .bmx { position: absolute; top: 4px; right: 4px; padding: 4px;
+.libcell .bmx, .libcell .pinb { position: absolute; top: 4px; padding: 4px;
   background: var(--panel); border-color: transparent;
   opacity: 0; transition: opacity .15s }
-.libcell:hover .bmx, .libcell:focus-within .bmx { opacity: 1 }
-.libcell .bmx:hover { border-color: var(--acc) }
+.libcell .bmx { right: 4px }
+.libcell .pinb { left: 4px }
+.libcell:hover .bmx, .libcell:focus-within .bmx,
+.libcell:hover .pinb, .libcell:focus-within .pinb { opacity: 1 }
+/* a pinned card keeps its pin visible so the state reads at a glance */
+.libcell .pinb.on { opacity: 1 }
+.pinb.on { color: var(--acc) }
+.libcell .bmx:hover, .libcell .pinb:hover { border-color: var(--acc) }
 /* touch: no hover, so the actions wait for a long press on the card
    instead of stamping every cover with two buttons */
 @media (pointer: coarse) {
-  .libcell .bmx { opacity: 0; pointer-events: none }
-  .libcell.bmxshow .bmx, .libcell:focus-within .bmx { opacity: .9; pointer-events: auto }
+  .libcell .bmx, .libcell .pinb { opacity: 0; pointer-events: none }
+  .libcell .pinb.on { opacity: .9; pointer-events: auto }
+  .libcell.bmxshow .bmx, .libcell.bmxshow .pinb,
+  .libcell:focus-within .bmx, .libcell:focus-within .pinb { opacity: .9; pointer-events: auto }
 }
 .libph { width: 100%; aspect-ratio: 3/4; border: 1px solid var(--line);
   border-left: 5px solid hsl(var(--spineh, 215deg) 48% 46%);
@@ -523,7 +537,9 @@ body.nofile #prog { display: none }
 .lrow { display: flex; gap: 4px; margin-top: 4px }
 .lrow > button:first-child { flex: 1; text-align: left;
   overflow: hidden; text-overflow: ellipsis; white-space: nowrap }
-.lrow .bmx { flex: 0 0 auto }
+.lrow .bmx, .lrow .pinb { flex: 0 0 auto }
+.lrow .pinb { color: var(--dim) }
+.lrow .pinb.on { color: var(--acc) }
 
 #recents .lib { display: grid; grid-template-columns: repeat(auto-fill, minmax(118px, 1fr)); gap: 16px 14px }
 .libcard { display: flex; flex-direction: column; gap: 5px; padding: 0; border: 0;
