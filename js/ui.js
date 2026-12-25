@@ -7,6 +7,7 @@ import { resetCanvases } from './decode.js';
 import { applyFlowCol, applyFlowSb, enterFlow, exitFlow, flowKeyScroll, flowKeyStop, flowZoom, flowZoomAt, rebuildFlow, scheduleFlowWidths, scrollToPage } from './flow.js';
 import { idb } from './idb.js';
 import { applyTransform, resetPairs, spreadMode } from './layout.js';
+import { applyHomeBg } from './homebg.js';
 import { syncNavEdges } from './hud.js';
 import { forgetRecent, isBookRec, renderRecents } from './recents.js';
 import { S, applyBg, applyContrast, applyDim, applyProg, applySat, fkeyMul, saveSettings } from './settings.js';
@@ -153,6 +154,7 @@ function setTheme(t) {
   document.querySelector('meta[name=theme-color]').content = t === 'light' ? '#ececec' : '#000000';
   ls.set('mreader.theme', t);
   syncThemeBtn();
+  applyHomeBg();
   syncPanel();   // the welcome button can flip theme while the panel is open
 }
 themeBtn.onclick = () =>
@@ -264,6 +266,8 @@ export function rotateBy(d) {
   V.rot = (V.rot + d + 360) % 360;
   perFile('rot', String(V.rot));   // per file, not global
   resetCanvases();
+  resetThumbs();
+  if (pages.length) prefetchThumbs();
   resetPairs();   // rotating flips which pages count as wide
   syncPanel();
   if (S.layout === 'flow') { rebuildFlow(); return; }
@@ -513,18 +517,21 @@ window.addEventListener('drop', e => {
   const files = [...dt.files];
   const items = [...(dt.items || [])].filter(it => it.kind === 'file');
   // items go stale once the event returns, so every lookup starts here
+  const entries = items.map(it => it.webkitGetAsEntry ? it.webkitGetAsEntry() : null);
+  const dropLegacy = () => {
+    if (entries.some(en => en && en.isDirectory)) {
+      collectEntries(entries).then(actions.openQueue).catch(err => toast(err.message));
+      return;
+    }
+    dropFiles(files);
+  };
   if (items.length && items[0].getAsFileSystemHandle) {
     Promise.all(items.map(it => it.getAsFileSystemHandle().catch(() => null)))
-      .then(hs => dropHandles(hs, files))
+      .then(hs => dropHandles(hs, dropLegacy))
       .catch(err => toast(err.message));
     return;
   }
-  const entries = items.map(it => it.webkitGetAsEntry ? it.webkitGetAsEntry() : null);
-  if (entries.some(en => en && en.isDirectory)) {
-    collectEntries(entries).then(actions.openQueue).catch(err => toast(err.message));
-    return;
-  }
-  dropFiles(files);
+  dropLegacy();
 });
 const looseFile = (f, path) => ({ name: f.name, path: path || f.name, loose: true, getFile: async () => f });
 const isComic = n => ARCHIVE_EXT.test(n);
@@ -532,8 +539,8 @@ function dropFiles(files) {
   actions.openQueue(files.filter(f => isComic(f.name)).map(f => looseFile(f)));
 }
 // real handles keep recents and the folder queue working across restarts
-async function dropHandles(hs, files) {
-  if (!hs.length || hs.some(h => !h)) return dropFiles(files);
+async function dropHandles(hs, fallback) {
+  if (!hs.length || hs.some(h => !h)) return fallback();
   if (hs.length === 1 && hs[0].kind === 'directory') return actions.openDir(hs[0]);
   const list = [];
   for (const h of hs) {

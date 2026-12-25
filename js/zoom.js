@@ -42,9 +42,8 @@ export function settleDecode() {
     stage.querySelectorAll('canvas.page').forEach(el => {
       const i = +el.dataset.i;
       const rec = cvCache.get(i);
-      if (!rec) return;
       const want = neededDecodeW(i);
-      if (rec.bmpW < want * 0.75 || rec.bmpW > want * 3)
+      if (!rec || rec.bmpW < want * 0.75 || rec.bmpW > want * 3)
         fillCanvas(el, i, want, null);
     });
   }, 180);
@@ -168,19 +167,22 @@ viewport.addEventListener('contextmenu', e => { if (loupeOn || e.pointerType ===
 // a touch magnifier in scroll layout must not also scroll the column
 flow.addEventListener('touchmove', e => { if (loupeOn && e.cancelable) e.preventDefault(); }, { passive: false });
 
+const wheelDy = e => e.deltaY *
+  (e.deltaMode === 1 ? 32 : e.deltaMode === 2 ? viewport.clientHeight : 1);
 viewport.addEventListener('wheel', e => {
+  const dy = wheelDy(e);
   if (S.layout === 'flow') {
-    if (S.wheel === 'zoom' || e.ctrlKey) { e.preventDefault(); flowZoom(e.deltaY); }
+    if (S.wheel === 'zoom' || e.ctrlKey) { e.preventDefault(); flowZoom(dy); }
     return;   // otherwise let the column scroll natively
   }
   e.preventDefault();
   if (S.wheel === 'zoom' || e.ctrlKey) {   // ctrl+wheel is how trackpad pinch arrives
-    zoomAt(e.clientX, e.clientY, Math.exp(-e.deltaY * 0.0018));
+    zoomAt(e.clientX, e.clientY, Math.exp(-dy * 0.0018));
   } else {
     const now = performance.now();
     // cooldown keeps trackpad momentum from flipping several pages per flick
     if (now - wheelTurnT < 350) return;
-    wheelAccum += e.deltaY;
+    wheelAccum += dy;
     clearTimeout(wheelTimer);
     wheelTimer = setTimeout(() => wheelAccum = 0, 250);
     if (Math.abs(wheelAccum) > 120) {
@@ -190,7 +192,7 @@ viewport.addEventListener('wheel', e => {
     }
   }
 }, { passive: false });
-let wheelAccum = 0, wheelTimer = 0, wheelTurnT = 0;
+let wheelAccum = 0, wheelTimer = 0, wheelTurnT = -Infinity;
 
 export function resetZoom() {
   V.zoom = 1;

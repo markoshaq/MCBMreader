@@ -131,13 +131,12 @@ async function storeImage(f) {
   const cv = document.createElement('canvas');
   cv.width = w; cv.height = h;
   const ctx = cv.getContext('2d');
-  const v = homebg();
-  ctx.fillStyle = HEX.test(v.c || '') ? v.c :
-    getComputedStyle(document.documentElement).getPropertyValue('--welbg').trim() || '#000';
-  ctx.fillRect(0, 0, w, h);
   ctx.drawImage(bmp, 0, 0, w, h);
   if (bmp.close) bmp.close();
-  const blob = await new Promise(r => cv.toBlob(r, 'image/jpeg', 0.85));
+  const px = ctx.getImageData(0, 0, w, h).data;
+  let alpha = false;
+  for (let p = 3; p < px.length; p += 4) if (px[p] < 255) { alpha = true; break; }
+  const blob = await new Promise(r => cv.toBlob(r, alpha ? 'image/png' : 'image/jpeg', 0.85));
   if (!blob) throw new Error('encode failed');
   await idb.put('homebg', blob);
   setImgBlob(blob);

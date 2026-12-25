@@ -192,6 +192,7 @@ export function thumbFor(i) {
     thumbQ.push({
       cancel: () => rej(new Error('cancelled')),
       run: async () => {
+        const rot = V.rot;
         try {
           // persisted thumbs make the grid instant on revisits
           let bmp = null, persisted = false;
@@ -216,6 +217,8 @@ export function thumbFor(i) {
             const c = await ensureCrop(i);
             if (c.l || c.t || c.r || c.b) cv = cropCanvas(cv, c);
           }
+          if (rot) cv = drawRotated(cv, rot);
+          if (rot !== V.rot) throw new Error('stale rotation');
           if (fk === fileKey) {
             thumbCache.set(i, cv);
             while (thumbCache.size > 24) {

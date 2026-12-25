@@ -50,6 +50,7 @@ export function trapTab(container) {
 
 export function natcmp(a, b) {
   const x = a.split(/(\d+)/), y = b.split(/(\d+)/);
+  let tie = 0;
   for (let i = 0; i < Math.min(x.length, y.length); i++) {
     const p = x[i], q = y[i];
     if (p === q) continue;
@@ -59,9 +60,11 @@ export function natcmp(a, b) {
       if (d) return d;
       if (p.length !== q.length) return p.length - q.length;
     }
-    return p.toLowerCase() < q.toLowerCase() ? -1 : 1;
+    const lp = p.toLowerCase(), lq = q.toLowerCase();
+    if (lp !== lq) return lp < lq ? -1 : 1;
+    if (!tie) tie = p < q ? -1 : 1;
   }
-  return x.length - y.length;
+  return x.length - y.length || tie;
 }
 export function extOf(name) {
   const i = name.lastIndexOf('.');

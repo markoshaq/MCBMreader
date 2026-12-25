@@ -2,9 +2,11 @@
 
 export const idb = {
   db: null,
+  opening: null,
   open() {
     if (this.db) return Promise.resolve(this.db);
-    return new Promise((res, rej) => {
+    if (this.opening) return this.opening;
+    this.opening = new Promise((res, rej) => {
       const r = indexedDB.open('mreader', 2);
       r.onupgradeneeded = e => {
         const db = r.result;
@@ -43,6 +45,8 @@ export const idb = {
       // the open so callers degrade instead of hanging every idb consumer
       r.onblocked = () => setTimeout(() => rej(new Error('idb open blocked')), 4000);
     });
+    this.opening.then(() => { this.opening = null; }, () => { this.opening = null; });
+    return this.opening;
   },
   async put(k, v, store = 'handles') {
     const db = await this.open();
