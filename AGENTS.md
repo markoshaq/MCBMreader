@@ -64,6 +64,7 @@ Deploy the whole repo root together. `index.html` alone is not enough.
 ## Conventions
 
 - Keep it buildless. ES modules are fine; do not add a bundler, framework, or npm dependencies without asking.
+- Every file in `js/` goes in `sw.js` `SHELL`; ES modules also get an `index.html` modulepreload (`boot.js` is a classic script, `zipworker.js` a worker). Nothing checks the sync.
 - Match the existing style: compact, no comments unless the code genuinely needs explanation. Names should be descriptive. `.fk` and `.k` on recent-book records and the `mreader.*` storage keys are persisted schema; do not rename them without a migration.
 - UI uses theme vars (`--fg`, `--dim`, `--line`, `--acc`, `--acctext`, `--panel`, `--bg`, `--cardbg`, `--welbg`). New UI must follow the same vars so it works on all backgrounds and both themes.
 - No copyrighted artwork or images anywhere in the project. CSS and generated assets only.
