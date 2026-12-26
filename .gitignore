@@ -13,3 +13,4 @@ __pycache__/
 *.pdf
 .venv/
 tools/browser_tests/.cdn-cache/
+ARCHITECTURE.md
