@@ -56,23 +56,23 @@ export function trapTab(container) {
   });
 }
 
-export function natcmp(strA, strB) {
-  const aParts = strA.split(/(\d+)/), bParts = strB.split(/(\d+)/);
+export function natcmp(left, right) {
+  const leftParts = left.split(/(\d+)/), rightParts = right.split(/(\d+)/);
   let tiebreak = 0;
-  for (let idx = 0; idx < Math.min(aParts.length, bParts.length); idx++) {
-    const aPart = aParts[idx], bPart = bParts[idx];
-    if (aPart === bPart) continue;
-    const numA = +aPart, numB = +bPart;
-    if (!Number.isNaN(numA) && !Number.isNaN(numB) && aPart !== '' && bPart !== '') {
-      const diff = numA - numB;
+  for (let idx = 0; idx < Math.min(leftParts.length, rightParts.length); idx++) {
+    const leftPart = leftParts[idx], rightPart = rightParts[idx];
+    if (leftPart === rightPart) continue;
+    const leftNum = +leftPart, rightNum = +rightPart;
+    if (!Number.isNaN(leftNum) && !Number.isNaN(rightNum) && leftPart !== '' && rightPart !== '') {
+      const diff = leftNum - rightNum;
       if (diff) return diff;
-      if (aPart.length !== bPart.length) return aPart.length - bPart.length;
+      if (leftPart.length !== rightPart.length) return leftPart.length - rightPart.length;
     }
-    const lowerA = aPart.toLowerCase(), lowerB = bPart.toLowerCase();
-    if (lowerA !== lowerB) return lowerA < lowerB ? -1 : 1;
-    if (!tiebreak) tiebreak = aPart < bPart ? -1 : 1;
+    const leftLower = leftPart.toLowerCase(), rightLower = rightPart.toLowerCase();
+    if (leftLower !== rightLower) return leftLower < rightLower ? -1 : 1;
+    if (!tiebreak) tiebreak = leftPart < rightPart ? -1 : 1;
   }
-  return aParts.length - bParts.length || tiebreak;
+  return leftParts.length - rightParts.length || tiebreak;
 }
 export function extOf(name) {
   const dotIndex = name.lastIndexOf('.');

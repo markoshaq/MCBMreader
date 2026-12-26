@@ -27,7 +27,8 @@ const hexLuminance = (hex, dimScale) => {
   return relLuminance(((rgbValue >> 16) & 255) * dimScale, ((rgbValue >> 8) & 255) * dimScale, (rgbValue & 255) * dimScale);
 };
 // the welcome text palette keys off the backdrop, not the chrome theme:
-// below this relative luminance light text wins, above it dark text does
+// below this relative luminance light text wins, above it dark text does.
+// boot.js runs the same math before first paint; keep the threshold in sync
 function syncWelbright() {
   const prefs = homebg();
   const dimScale = dimLevel(prefs) / 100;

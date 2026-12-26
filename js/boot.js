@@ -29,7 +29,8 @@ try {
   if (Number.isFinite(dimLevel)) rootStyle.setProperty('--welbri', String(clamp(dimLevel, 20, 100) / 100));
   if (Number.isFinite(satLevel)) rootStyle.setProperty('--welsat', String(clamp(satLevel, 0, 150) / 100));
 
-  // welcome text follows backdrop luminance, not the chrome theme
+  // welcome text follows backdrop luminance, not the chrome theme.
+  // homebg.js syncWelbright repeats this math for runtime edits; keep them in sync
   const linearize = channel => {
     channel /= 255;
     return channel <= 0.04045 ? channel / 12.92 : Math.pow((channel + 0.055) / 1.055, 2.4);

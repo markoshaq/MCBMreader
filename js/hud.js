@@ -13,7 +13,8 @@ export function progTo(indices, ms) {
   setTimeout(() => { if (token === progTweenId) element.style.transition = ''; }, ms + 60);
 }
 // a turn button at the bookend only does something when the folder queue
-// continues that way; otherwise it sits disabled instead of nudging thin air
+// continues that way; otherwise it sits disabled instead of nudging thin air.
+// with no book open the buttons stay enabled; the hud is hidden then anyway
 export function syncNavEdges() {
   const prevBtn = $('btnPrev'), nextBtn = $('btnNext');
   if (!pages.length) { prevBtn.disabled = nextBtn.disabled = false; return; }

@@ -159,7 +159,8 @@ export function flowKeyStop() {
 }
 export function flowKeyScroll(direction) {
   keyVel = direction;
-  if (!direction || keyFrame) { if (!direction) flowKeyStop(); return; }
+  if (!direction) { flowKeyStop(); return; }
+  if (keyFrame) return;
   keyTime = performance.now();
   const step = now => {
     const dt = Math.min(0.1, (now - keyTime) / 1000);

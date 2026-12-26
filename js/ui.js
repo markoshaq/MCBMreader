@@ -303,7 +303,7 @@ export const syncFxLabels = () => {
   contrastslider.value = settings.contrast;
   satslider.value = settings.sat;
   flowwInput.value = settings.floww;
-  fkeyspeedInput.value = settings.fkspeed;
+  fkeyspeedInput.value = settings.fkeyspeed;
   $('dimval').textContent = settings.dim + '%';
   $('contrastval').textContent = settings.contrast + '%';
   $('satval').textContent = settings.sat + '%';
@@ -377,7 +377,7 @@ flowwInput.addEventListener('input', () => {
   }
 });
 fkeyspeedInput.addEventListener('input', () => {
-  settings.fkspeed = +fkeyspeedInput.value;
+  settings.fkeyspeed = +fkeyspeedInput.value;
   saveSettings();
   syncFxLabels();
 });
